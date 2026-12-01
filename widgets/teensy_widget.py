@@ -21,7 +21,7 @@ from PySide6.QtGui import QFont, QColor
 import serial
 from serial.tools import list_ports
 
-from workers.serial_worker import SerialReaderWorker, clamp_current, CURRENT_LIMIT
+from workers.serial_worker import SerialReaderWorker, clamp_current, CURRENT_LIMIT, TOTAL_CURRENT_LIMIT
 
 
 from core.theme import palette
@@ -399,6 +399,14 @@ class TeensyWidget(QWidget):
         b = self.spin_board.value()
         c = self.spin_ch.value()
         val = clamp_current(self.spin_current.value())
+        # The supply limit counts what every channel is already set to, plus this one's new value.
+        total = sum(abs(v) for bb, row in enumerate(self.set_matrix) for cc, v in enumerate(row)
+                    if (bb, cc) != (b, c)) + abs(val)
+        if total > TOTAL_CURRENT_LIMIT + 1e-6:
+            QMessageBox.warning(self, "超出总电流上限",
+                                f"设置后各通道 Σ|I| = {total:.2f} A，超过放大器总电流上限 "
+                                f"{TOTAL_CURRENT_LIMIT:g} A。未发送。")
+            return
         self.set_matrix[b][c] = val
         self._send(f"Track,{b},{c},{val:.4f}")
 
@@ -518,8 +526,13 @@ class TeensyWidget(QWidget):
                          if abs(v) > coil_limit + 1e-6) if coil_limit else 0)
         over_hw = sum(1 for row in table for v in row
                       if abs(v) > CURRENT_LIMIT + 1e-6)
-        if over_coil or over_hw:
+        # The supply limit is on the sum over channels, per row (each row is applied at once).
+        over_total = [k for k, row in enumerate(table) if sum(abs(v) for v in row) > TOTAL_CURRENT_LIMIT + 1e-6]
+        if over_coil or over_hw or over_total:
             parts = []
+            if over_total:
+                worst = max(sum(abs(v) for v in table[k]) for k in over_total)
+                parts.append(f"{len(over_total)} 层总电流超过 {TOTAL_CURRENT_LIMIT:g} A（最大 Σ|I| = {worst:.2f} A）")
             if over_coil:
                 parts.append(f"{over_coil} 个值超过线圈上限 ±{coil_limit:g} A")
             if over_hw:
@@ -656,6 +669,15 @@ class TeensyWidget(QWidget):
     def _send_optimal_currents(self, values: list, labels: list):
         if not self.ser or not self.ser.is_open:
             QMessageBox.warning(self, "未连接", "请先连接串口")
+            return
+
+        # Refuse, not trim: scaling the currents down would send a shim nobody solved for.
+        total = sum(abs(clamp_current(float(v))) for v in values)
+        if total > TOTAL_CURRENT_LIMIT + 1e-6:
+            QMessageBox.warning(self, "超出总电流上限",
+                                f"各通道电流绝对值之和 Σ|I| = {total:.2f} A，超过放大器总电流上限 "
+                                f"{TOTAL_CURRENT_LIMIT:g} A。已取消上传，请在匀场页重新计算。")
+            self._log(f"[!] Σ|I| = {total:.2f} A > {TOTAL_CURRENT_LIMIT:g} A，未发送")
             return
 
         sent, skipped = 0, 0

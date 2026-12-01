@@ -32,6 +32,8 @@ Defaults are the reference script's, not this module's own invention -- see
 from __future__ import annotations
 
 import numpy as np
+
+from core.current_limits import l1_capped_minimize as _l1_capped, within as _within
 from scipy.optimize import minimize
 
 __all__ = ["make_adaptive_weights", "build_low_order_projection",
@@ -257,7 +259,8 @@ def _gradient_penalty_terms(b0, design_maps_3d, rest_mask, voxel_size=None):
 def _optimize_joint(b0_vec, a_sh, a_pfc_model, n_sh, n_pfc, weights,
                     pfc_low_projection, sh_bounds, imax,
                     lambda_current, lambda_sh, lambda_pfc_low, maxiter,
-                    grad_terms=None, lambda_grad=0.0, centre: bool = True):
+                    grad_terms=None, lambda_grad=0.0, centre: bool = True,
+                    itot=None):
     """Bounded weighted least squares over [sh_delta, coil_currents].
 
     The reference's "quadratic" optimiser: the objective is quadratic, so its
@@ -330,6 +333,13 @@ def _optimize_joint(b0_vec, a_sh, a_pfc_model, n_sh, n_pfc, weights,
     res = minimize(objective, x0=x0, method="L-BFGS-B", jac=True, bounds=bounds,
                    options={"maxiter": maxiter, "ftol": 1e-12,
                             "gtol": 1e-8, "maxls": 50})
+    # Array-wide supply limit (sum |I| over the coil channels): re-solve with it only when the free answer
+    # breaks it, so a run that stays under the cap is unchanged. See core.current_limits.
+    if itot and n_pfc and not _within(res.x[n_sh:], itot):
+        x, _ = _l1_capped(objective, res.x, bounds, np.arange(n_sh, n_sh + n_pfc), float(itot))
+        res.x = x
+        res.fun = objective(x)[0]
+        res.total_capped = True
     return res
 
 
@@ -343,7 +353,7 @@ def solve_adaptive_joint(b0, brain_mask, sh_basis_list, coil_maps=None,
                          lambda_grad: float = 0.0, voxel_size=None,
                          scanner_baseline=None, scanner_limits=None,
                          sh_names=None, on_violation: str = "report",
-                         centre: bool = True) -> dict:
+                         centre: bool = True, itot: float = None) -> dict:
     """Joint solve with coil/harmonic separation.
 
     Parameters
@@ -471,7 +481,10 @@ def solve_adaptive_joint(b0, brain_mask, sh_basis_list, coil_maps=None,
                           sh_bounds, imax, lambda_current, lambda_sh,
                           lambda_pfc_low, maxiter,
                           grad_terms=grad_terms, lambda_grad=lambda_grad,
-                          centre=centre)
+                          centre=centre, itot=itot)
+    if getattr(res, "total_capped", False):
+        log(f"  总电流上限 {float(itot):g} A：无约束解超限，已按上限重解 → Σ|I| = "
+            f"{float(np.abs(res.x[n_sh:]).sum()):.2f} A")
 
     model_sh_delta = res.x[:n_sh]
     coil_currents = res.x[n_sh:]

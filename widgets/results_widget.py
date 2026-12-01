@@ -55,15 +55,16 @@ class ResultsWidget(QWidget):
 
         # Slice controls
         ctrl_row = QHBoxLayout()
-        ctrl_row.addWidget(QLabel("Sag X:"))
+        self.sl_names = [QLabel("Sag X:"), QLabel("Cor Y:"), QLabel("Axi Z:")]
+        ctrl_row.addWidget(self.sl_names[0])
         self.sl_x = QSlider(Qt.Horizontal)
         self.sl_x.valueChanged.connect(self._update_viewer)
         ctrl_row.addWidget(self.sl_x)
-        ctrl_row.addWidget(QLabel("Cor Y:"))
+        ctrl_row.addWidget(self.sl_names[1])
         self.sl_y = QSlider(Qt.Horizontal)
         self.sl_y.valueChanged.connect(self._update_viewer)
         ctrl_row.addWidget(self.sl_y)
-        ctrl_row.addWidget(QLabel("Axi Z:"))
+        ctrl_row.addWidget(self.sl_names[2])
         self.sl_z = QSlider(Qt.Horizontal)
         self.sl_z.valueChanged.connect(self._update_viewer)
         ctrl_row.addWidget(self.sl_z)
@@ -154,36 +155,46 @@ class ResultsWidget(QWidget):
         self._refresh()
 
     def available_stages(self):
-        """(key, label, volume, stats) for every stage that has been run.
+        """Every stage that has been run, each with its own before / after volumes and currents.
 
-        Shimming here is cumulative: the one-click solve and the system shim
-        are two stages over the same baseline, and both are worth comparing
-        against it and against each other. Whichever have been run are listed;
-        none is discarded when the next one arrives.
+        Shimming here is cumulative: the one-click solve and the system shim are two stages over the same
+        baseline. Each stage carries what it was compared against -- for the system shim in mode A that is the
+        EPI field with the array off, not the field map as acquired -- and the currents it produced, so the
+        images, the histogram and the current chart always belong to the stage on screen.
         """
+        st = self.app_state
         out = []
-        one = self.app_state.get("b0_shimmed_vol")
-        if one is not None and self.app_state.get("shim_stats"):
-            out.append(("one_click", "一键匀场", one,
-                        self.app_state.get("shim_stats")))
-        hyb = self.app_state.get("b0_hybrid_vol")
+        one = st.get("b0_shimmed_vol")
+        if one is not None and st.get("shim_stats"):
+            cur = st.get("one_click_currents")
+            if cur is None and st.get("currents_source") == "one_click":
+                cur = st.get("optimal_currents")
+            out.append(dict(key="one_click", label="一键匀场", before=st.get("b0_vol3d"), after=one,
+                            before_label="未匀场", fig_label="One-click", fig_before="Unshimmed",
+                            stats=st.get("shim_stats"), currents=cur,
+                            names=st.get("one_click_channel_names") or st.get("ch_names_active", [])))
+        hyb = st.get("b0_hybrid_vol")
         if hyb is not None:
-            out.append(("hybrid", "系统匀场（SH + 线圈）", hyb,
-                        self.app_state.get("hybrid_stats") or {}))
+            ref = st.get("b0_hybrid_before")
+            out.append(dict(key="hybrid", label="系统匀场", before=ref if ref is not None else st.get("b0_vol3d"),
+                            after=hyb, before_label="厂商匀场（线圈关）" if ref is not None else "未匀场",
+                            fig_label="System shim",
+                            fig_before="Scanner shim, array off" if ref is not None else "Unshimmed",
+                            stats=st.get("hybrid_stats") or {}, currents=st.get("hybrid_currents"),
+                            names=st.get("hybrid_channel_names") or st.get("ch_names_active", [])))
         return out
 
     def _sync_stage_selector(self, stages):
         """Keep the selector in step without losing the user's choice."""
-        keys = [s[0] for s in stages]
+        keys = [s["key"] for s in stages]
         current = self.stage_combo.currentData()
-        # A newly finished stage is what the user just asked for, so it becomes
-        # the one on screen -- unless they had picked a stage themselves, in
-        # which case moving the view out from under them would be worse.
+        # A newly finished stage is what the user just asked for, so it becomes the one on screen -- unless
+        # they had picked a stage themselves, in which case moving the view out from under them would be worse.
         new_stage = bool(keys) and keys[-1] != self._last_known_stage
         self.stage_combo.blockSignals(True)
         self.stage_combo.clear()
-        for key, label, _, _ in stages:
-            self.stage_combo.addItem(label, key)
+        for s in stages:
+            self.stage_combo.addItem(s["label"], s["key"])
         if current in keys and self._stage_pinned and not new_stage:
             self.stage_combo.setCurrentIndex(keys.index(current))
         else:
@@ -197,78 +208,84 @@ class ResultsWidget(QWidget):
         return self.stage_combo.currentData()
 
     def _refresh(self):
-        vol3d = self.app_state.get("b0_vol3d")
-        w_opt = self.app_state.get("optimal_currents")
         stages = self.available_stages()
-
-        has_data = vol3d is not None and w_opt is not None and bool(stages)
+        has_data = bool(stages) and stages[-1]["before"] is not None
         if not has_data:
             self.placeholder.setText("请先在「一键匀场」或「系统匀场」页面完成优化")
         self.placeholder.setVisible(not has_data)
         if not has_data:
+            self._stage = None
             return
 
         key = self._sync_stage_selector(stages)
-        chosen = next((s for s in stages if s[0] == key), stages[-1])
-        B0_shim, stats = chosen[2], chosen[3]
+        self._stage = next((s for s in stages if s["key"] == key), stages[-1])
+        stats = self._stage["stats"] or {}
         self.stage_summary.setText(
-            "对比：未匀场  →  %s      （已完成 %d 个阶段：%s）"
-            % (chosen[1], len(stages), "、".join(s[1] for s in stages)))
+            "对比：%s  →  %s      （已完成 %d 个阶段：%s）"
+            % (self._stage["before_label"], self._stage["label"], len(stages), "、".join(s["label"] for s in stages)))
 
-        # Update cards
         def _update_card(key, before, after):
             delta = after - before
-            arrow = "▼" if delta < 0 else "▲"
             clr = self.p["success"] if delta < 0 else self.p["danger"]
             self.card_labels[key].setText(f"{before:.1f} → {after:.1f}")
             self.card_labels[key].setStyleSheet(f"color: {clr}; font-size: 16px; font-weight: 600;")
 
-        # A stage whose statistics could not be computed shows a dash rather
-        # than taking the page down with a KeyError.
+        # A stage whose statistics could not be computed shows a dash rather than taking the page down.
         for label, kb, ka in (("ROI RMSE", "roi_rmse_before", "roi_rmse_after"),
                               ("ROI STD", "roi_std_before", "roi_std_after"),
-                              ("BRAIN RMSE", "brain_rmse_before",
-                               "brain_rmse_after"),
-                              ("BRAIN STD", "brain_std_before",
-                               "brain_std_after")):
+                              ("BRAIN RMSE", "brain_rmse_before", "brain_rmse_after"),
+                              ("BRAIN STD", "brain_std_before", "brain_std_after")):
             if kb in stats and ka in stats:
                 _update_card(label, stats[kb], stats[ka])
             else:
                 self.card_labels[label].setText("—")
 
-        # Setup sliders
-        nx, ny, nz = vol3d.shape
-        self.sl_x.setRange(0, nx - 1)
-        self.sl_x.setValue(nx // 2)
-        self.sl_y.setRange(0, ny - 1)
-        self.sl_y.setValue(ny // 2)
-        self.sl_z.setRange(0, nz - 1)
-        self.sl_z.setValue(nz // 2)
+        nx, ny, nz = np.shape(self._stage["before"])[:3]
+        for sl, n in ((self.sl_x, nx), (self.sl_y, ny), (self.sl_z, nz)):
+            sl.blockSignals(True)
+            sl.setRange(0, n - 1)
+            sl.setValue(n // 2)
+            sl.blockSignals(False)
 
+        for lab, name in zip(self.sl_names, self._plane_names()):
+            lab.setText(f"{name}:")
         self._update_viewer()
         self._draw_histogram()
         self._draw_currents()
 
-    def _update_viewer(self):
-        vol3d = self.app_state.get("b0_vol3d")
-        B0_shim = self.app_state.get("b0_shimmed_vol")
-        if vol3d is None or B0_shim is None:
-            return
+    def _plane_names(self):
+        """Name of the plane each array axis indexes, from the affine (a converted series need not be LPS/RAS-ordered)."""
+        import nibabel as nib
+        aff = self.app_state.get("b0_affine")
+        if aff is None:
+            return ["Sag", "Cor", "Axi"]
+        names = []
+        for code in nib.aff2axcodes(np.asarray(aff)):
+            names.append("Sag" if code in "LR" else "Cor" if code in "AP" else "Axi")
+        return names
 
-        sx = self.sl_x.value()
-        sy = self.sl_y.value()
-        sz = self.sl_z.value()
+    def _stage_volumes(self):
+        s = getattr(self, "_stage", None)
+        if not s or s["before"] is None or s["after"] is None:
+            return None
+        return np.asarray(s["before"], float), np.asarray(s["after"], float), s["fig_before"]
+
+    def _update_viewer(self):
+        vols = self._stage_volumes()
+        if vols is None:
+            return
+        before, after, before_label = vols
+
+        sx, sy, sz = self.sl_x.value(), self.sl_y.value(), self.sl_z.value()
         cmap_name = self.cmap_combo.currentText()
 
-        bm3d = vol3d != 0
-        nz_vals = vol3d[bm3d]
+        bm3d = before != 0
+        nz_vals = before[bm3d]
         if len(nz_vals) == 0:
             return
-
-        vmin = float(np.percentile(nz_vals, 2))
-        vmax = float(np.percentile(nz_vals, 98))
-        norm = (TwoSlopeNorm(vmin=vmin, vcenter=0, vmax=vmax)
-                if vmin < 0 < vmax else Normalize(vmin=vmin, vmax=vmax))
+        # Both rows on one symmetric scale, so the same colour means the same frequency before and after.
+        lim = float(np.percentile(np.abs(nz_vals), 98))
+        norm = TwoSlopeNorm(vmin=-lim, vcenter=0, vmax=lim)
         cmap = mcm.get_cmap(cmap_name).copy()
         cmap.set_bad(color=self.p["fig_bg"])
 
@@ -285,17 +302,19 @@ class ResultsWidget(QWidget):
 
         self.fig_ba.clear()
         axes = self.fig_ba.subplots(2, 3)
-        self.fig_ba.subplots_adjust(hspace=0.08, wspace=0.03, left=0.01, right=0.92, top=0.95, bottom=0.02)
-
-        for row, (vol, label) in enumerate([(vol3d, "Before"), (B0_shim, "After")]):
-            for col, (ax_idx, title) in enumerate([
-                (0, f"Sag {sx}"), (1, f"Cor {sy}"), (2, f"Axi {sz}")
-            ]):
-                sl = masked_slice(vol, col, [sx, sy, sz][col])
-                axes[row, col].imshow(sl, cmap=cmap, norm=norm, aspect="auto", interpolation="nearest")
-                axes[row, col].set_facecolor(self.p["fig_bg"])
-                axes[row, col].set_title(f"{label} {title}", color=self.p["text_2"], fontsize=9)
-                axes[row, col].axis("off")
+        self.fig_ba.subplots_adjust(hspace=0.12, wspace=0.03, left=0.01, right=0.92, top=0.94, bottom=0.02)
+        rows = [(before, before_label), (after, self._stage["fig_label"])]
+        for row, (vol, label) in enumerate(rows):
+            planes = self._plane_names()
+            for col, title in enumerate((f"{planes[0]} {sx}", f"{planes[1]} {sy}", f"{planes[2]} {sz}")):
+                sl = masked_slice(vol, col, (sx, sy, sz)[col])
+                ax = axes[row, col]
+                ax.imshow(sl, cmap=cmap, norm=norm, aspect="auto", interpolation="nearest")
+                ax.set_facecolor(self.p["fig_bg"])
+                v = sl[np.isfinite(sl)]
+                extra = f"  std {v.std():.1f} Hz" if v.size else ""
+                ax.set_title(f"{label} · {title}{extra}", color=self.p["text_2"], fontsize=9)
+                ax.axis("off")
 
         sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
         cb = self.fig_ba.colorbar(sm, ax=axes[:, :], shrink=0.75, pad=0.01, aspect=30)
@@ -304,38 +323,34 @@ class ResultsWidget(QWidget):
         self.canvas_ba.draw()
 
     def _draw_histogram(self):
-        vol3d = self.app_state.get("b0_vol3d")
-        B0_shim = self.app_state.get("b0_shimmed_vol")
-        if vol3d is None or B0_shim is None:
+        vols = self._stage_volumes()
+        if vols is None:
             return
-
-        bm3d = vol3d != 0
+        before, after, before_label = vols
+        bm3d = before != 0
         self.fig_hist.clear()
         ax = self.fig_hist.add_subplot(111)
         style_axes(ax, self.p)
-        ax.hist(vol3d[bm3d].ravel(), bins=80, alpha=0.6, color=self.p["series_neg"], label="Before")
-        ax.hist(B0_shim[bm3d].ravel(), bins=80, alpha=0.6, color=self.p["series_pos"], label="After")
+        ax.hist(before[bm3d].ravel(), bins=80, alpha=0.6, color=self.p["series_neg"], label=before_label)
+        ax.hist(after[bm3d].ravel(), bins=80, alpha=0.6, color=self.p["series_pos"], label=self._stage["fig_label"])
         ax.set_xlabel("B0 (Hz)", color=self.p["text_2"], fontsize=9)
         ax.set_ylabel("Voxels", color=self.p["text_2"], fontsize=9)
-        ax.legend(fontsize=8, facecolor=self.p["surface"],
-                  edgecolor=self.p["border"], labelcolor=self.p["text_2"])
+        ax.legend(fontsize=8, facecolor=self.p["surface"], edgecolor=self.p["border"], labelcolor=self.p["text_2"])
         ax.set_title("B0 Distribution", color=self.p["text"], fontsize=10)
         self.fig_hist.tight_layout()
         self.canvas_hist.draw()
 
     def _draw_currents(self):
-        w_opt = self.app_state.get("optimal_currents")
-        names = self.app_state.get("ch_names_active", [])
-        if w_opt is None:
-            return
-
-        if not names:
-            names = [f"ch{i+1}" for i in range(len(w_opt))]
-
+        s = getattr(self, "_stage", None)
         self.fig_curr.clear()
+        w_opt = None if s is None else s.get("currents")
+        if w_opt is None or len(w_opt) == 0:
+            self.canvas_curr.draw()
+            return
+        w_opt = np.asarray(w_opt, float)
+        names = list(s.get("names") or []) or [f"ch{i+1}" for i in range(len(w_opt))]
         ax = self.fig_curr.add_subplot(111)
         style_axes(ax, self.p)
-
         colors = [self.p["series_pos"] if v >= 0 else self.p["series_neg"] for v in w_opt]
         ax.bar(range(len(w_opt)), w_opt, color=colors, width=0.7)
         ax.axhline(3.0, color=self.p["danger"], linestyle="--", linewidth=0.8, alpha=0.7)
@@ -343,18 +358,19 @@ class ResultsWidget(QWidget):
         ax.set_xticks(range(len(names)))
         ax.set_xticklabels(names, rotation=45, ha="right", fontsize=8, color=self.p["text_2"])
         ax.set_ylabel("Current (A)", color=self.p["text_2"], fontsize=9)
-        ax.set_title("Optimal Currents", color=self.p["text"], fontsize=10)
+        n_lim = int(np.sum(np.abs(w_opt) > 2.99))
+        ax.set_title(f"{s['fig_label']} currents  ·  RMS {np.sqrt(np.mean(w_opt ** 2)):.2f} A  ·  at limit {n_lim}/{len(w_opt)}",
+                     color=self.p["text"], fontsize=10)
         ax.set_ylim(-3.5, 3.5)
         self.fig_curr.tight_layout()
         self.canvas_curr.draw()
 
     def _export(self, fmt):
-        w_opt = self.app_state.get("optimal_currents")
-        names = self.app_state.get("ch_names_active", [])
-        if w_opt is None:
+        s = getattr(self, "_stage", None)
+        if not s or s.get("currents") is None:
             return
-        if not names:
-            names = [f"ch{i+1}" for i in range(len(w_opt))]
+        w_opt = np.asarray(s["currents"], float)
+        names = list(s.get("names") or []) or [f"ch{i+1}" for i in range(len(w_opt))]
 
         if fmt == "json":
             path, _ = QFileDialog.getSaveFileName(self, "Export JSON", "shim_currents.json", "JSON (*.json)")
@@ -366,15 +382,13 @@ class ResultsWidget(QWidget):
             path, _ = QFileDialog.getSaveFileName(self, "Export TXT", "shim_currents.txt", "Text (*.txt)")
             if path:
                 with open(path, "w") as f:
-                    f.write("\n".join(f"{v:.6f}" for v in w_opt))
+                    f.write(chr(10).join(f"{v:.6f}" for v in w_opt))
         elif fmt == "mat":
             path, _ = QFileDialog.getSaveFileName(self, "Export MAT", "shim_results.mat", "MAT (*.mat)")
             if path:
                 from scipy.io import savemat
-                vol3d = self.app_state.get("b0_vol3d")
-                B0_shim = self.app_state.get("b0_shimmed_vol")
-                savemat(path, {"currents": w_opt, "channel_names": names,
-                               "b0_before": vol3d, "b0_after": B0_shim})
+                savemat(path, {"currents": w_opt, "channel_names": names, "stage": s["key"],
+                               "b0_before": s["before"], "b0_after": s["after"]})
 
     def apply_theme(self, dark: bool, p: dict):
         self.p = p

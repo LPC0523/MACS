@@ -54,8 +54,7 @@ APP_MODULES = [
     "workers.system_shim_worker",
 ]
 
-RESEARCH_ONLY = ["core.cvar_shim", "core.pfc_guarded_joint",
-                 "core.controllability_audit", "core.subject_split"]
+RESEARCH_ONLY = ["core.subject_split"]
 
 
 def check(name):
@@ -152,13 +151,11 @@ def t_window():
 @check("4. research modules unreachable from app")
 def t_isolation():
     import re
-    pat = re.compile(r"\b(cvar_shim|pfc_guarded_joint|controllability_audit"
-                     r"|subject_split)\b")
+    pat = re.compile(r"\b(subject_split)\b")
     hits = []
     for sub in (".", "core", "widgets", "workers"):
         for p in (ROOT / sub).glob("*.py"):
-            if p.stem in ("cvar_shim", "pfc_guarded_joint",
-                          "controllability_audit", "subject_split"):
+            if p.stem in ("subject_split",):
                 continue
             if pat.search(p.read_text(encoding="utf-8", errors="ignore")):
                 hits.append(str(p.relative_to(ROOT)))

@@ -10,6 +10,8 @@ defaults and are wrong to put in front of someone on the first run.
 """
 from __future__ import annotations
 
+from core.edition import STATIC_ONLY
+
 import os
 from pathlib import Path
 
@@ -45,6 +47,22 @@ from workers.shim_pipeline_worker import ShimPipelineWorker
 _NAV_TEENSY = 2
 
 
+def _planes_by_axis(affine) -> list[tuple[str, int]]:
+    """(plane name, array axis) in Sag, Cor, Axi order, read from the affine.
+
+    A converted series need not be RAS-ordered (this scanner's maps come out
+    with A-P first), so axis 0 is not always the sagittal cut.
+    """
+    if affine is None:
+        return [("Sag", 0), ("Cor", 1), ("Axi", 2)]
+    import nibabel as nib
+    codes = nib.aff2axcodes(np.asarray(affine))
+    axis = {("Sag" if c in "LR" else "Cor" if c in "AP" else "Axi"): i for i, c in enumerate(codes)}
+    if len(axis) != 3:
+        return [("Sag", 0), ("Cor", 1), ("Axi", 2)]
+    return [(n, axis[n]) for n in ("Sag", "Cor", "Axi")]
+
+
 class DropZone(QFrame):
     """Large drop target for a DICOM folder; also clickable."""
 
@@ -53,15 +71,15 @@ class DropZone(QFrame):
         self.on_path = on_path
         self.setAcceptDrops(True)
         self.setObjectName("dropZone")
-        self.setMinimumHeight(96)
+        self.setMinimumHeight(78)
         self.setCursor(Qt.PointingHandCursor)
 
         v = QVBoxLayout(self)
         v.setContentsMargins(18, 14, 18, 14)
         v.setSpacing(4)
-        self.title = QLabel("把 DICOM 文件夹拖到这里")
+        self.title = QLabel("拖入整次检查的 DICOM 文件夹，或点击选择")
         self.title.setAlignment(Qt.AlignCenter)
-        self.title.setStyleSheet("font-size: 16px; font-weight: 600;")
+        self.title.setStyleSheet("font-size: 14px; font-weight: 600;")
         v.addWidget(self.title)
         self.sub = QLabel("")
         self.sub.setAlignment(Qt.AlignCenter)
@@ -123,25 +141,29 @@ class ShimWidget(QWidget):
 
     # ── UI ────────────────────────────────────────────────────────────
     def _build_ui(self):
-        root = QVBoxLayout(self)
-        root.setContentsMargins(20, 16, 20, 16)
-        root.setSpacing(10)
+        """Workbench layout: a parameter column on the left, the maps on the right."""
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 6, 0, 6)
+        root.setSpacing(16)
 
-        title = QLabel("一键匀场")
-        title.setObjectName("pageTitle")
-        root.addWidget(title)
+        # ── left: inputs, run, numbers, hand-off ──
+        left = QFrame()
+        left.setObjectName("card")
+        left.setFixedWidth(372)
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(16, 16, 16, 16)
+        lv.setSpacing(10)
 
-
+        lv.addWidget(self._section_label("场图"))
         self.drop = DropZone(self._set_dicom_dir)
-        root.addWidget(self.drop)
+        lv.addWidget(self.drop)
 
-        # ── choices ──
-        row = QHBoxLayout()
-        row.setSpacing(14)
-
-        row.addWidget(QLabel("线圈:"))
+        lv.addWidget(self._section_label("线圈与目标"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
+        grid.addWidget(QLabel("线圈"), 0, 0)
         self.coil_combo = QComboBox()
-        self.coil_combo.setMinimumWidth(170)
         for c in list_coils():
             self.coil_combo.addItem(str(c), c.name)
         d = default_coil()
@@ -150,26 +172,27 @@ class ShimWidget(QWidget):
             if i >= 0:
                 self.coil_combo.setCurrentIndex(i)
         self.coil_combo.currentIndexChanged.connect(self._update_coil_buttons)
-        row.addWidget(self.coil_combo)
-
+        grid.addWidget(self.coil_combo, 0, 1)
         self.btn_add_coil = QToolButton()
         self.btn_add_coil.setText("+")
         self.btn_add_coil.setObjectName("ghostBtn")
         self.btn_add_coil.setToolTip("添加线圈：选择标定文件夹，自动识别通道")
         self.btn_add_coil.clicked.connect(self._import_coil)
-        row.addWidget(self.btn_add_coil)
-
         self.btn_del_coil = QToolButton()
         self.btn_del_coil.setText("−")
         self.btn_del_coil.setObjectName("ghostBtn")
         self.btn_del_coil.setToolTip("删除选中的线圈（仅限自己导入的）")
         self.btn_del_coil.clicked.connect(self._delete_coil)
-        row.addWidget(self.btn_del_coil)
+        cb = QHBoxLayout()
+        cb.setSpacing(4)
+        cb.addWidget(self.btn_add_coil)
+        cb.addWidget(self.btn_del_coil)
+        grid.addLayout(cb, 0, 2)
         # Reflect the initial selection: without this the delete button starts
         # enabled on a built-in coil, inviting a click that can only be refused.
         self._update_coil_buttons()
 
-        row.addWidget(QLabel("模式:"))
+        mode_label = QLabel("模式")
         self.rb_static = QRadioButton("静态")
         self.rb_dynamic = QRadioButton("动态")
         self.rb_static.setChecked(True)
@@ -180,60 +203,131 @@ class ShimWidget(QWidget):
         grp.addButton(self.rb_dynamic)
         self._mode_group = grp
         self.rb_dynamic.toggled.connect(self._on_mode_changed)
-        row.addWidget(self.rb_static)
-        row.addWidget(self.rb_dynamic)
+        mrow = QHBoxLayout()
+        mrow.addWidget(self.rb_static)
+        mrow.addWidget(self.rb_dynamic)
+        mrow.addStretch()
+        grid.addWidget(mode_label, 1, 0)
+        grid.addLayout(mrow, 1, 1, 1, 2)
+        if STATIC_ONLY:                  # scanning build: static shim only
+            for w in (mode_label, self.rb_static, self.rb_dynamic):
+                w.setVisible(False)
 
-        row.addWidget(QLabel("区域:"))
+        grid.addWidget(QLabel("区域"), 2, 0)
         self.roi_combo = QComboBox()
-        self.roi_combo.setMinimumWidth(150)
         for r in list_rois():
             self.roi_combo.addItem(r.label, r.key)
             self.roi_combo.setItemData(self.roi_combo.count() - 1,
                                        r.description, Qt.ToolTipRole)
+        # The scanning protocol targets the orbitofrontal cortex; start there.
+        _i = self.roi_combo.findData("ofc")
+        if _i >= 0:
+            self.roi_combo.setCurrentIndex(_i)
         #: What the box read before dynamic mode forced it to whole brain.
         self._static_roi_key = None
         self.roi_combo.currentIndexChanged.connect(self._on_roi_changed)
-        row.addWidget(self.roi_combo)
+        grid.addWidget(self.roi_combo, 2, 1, 1, 2)
+        grid.setColumnStretch(1, 1)
+        lv.addLayout(grid)
 
         self.btn_adv = QToolButton()
         self.btn_adv.setText("高级设置 ▾")
         self.btn_adv.setCheckable(True)
         self.btn_adv.setObjectName("ghostBtn")
         self.btn_adv.toggled.connect(self._toggle_advanced)
-        row.addWidget(self.btn_adv)
-
-        row.addStretch()
+        lv.addWidget(self.btn_adv, 0, Qt.AlignLeft)
+        lv.addWidget(self._build_advanced())
 
         self.btn_run = QPushButton("开始匀场")
         self.btn_run.setObjectName("primaryBtn")
-        self.btn_run.setMinimumHeight(40)
-        self.btn_run.setMinimumWidth(140)
+        self.btn_run.setMinimumHeight(42)
         self.btn_run.setEnabled(False)
         self.btn_run.clicked.connect(self._run)
-        row.addWidget(self.btn_run)
-        root.addLayout(row)
+        lv.addWidget(self.btn_run)
 
-        root.addWidget(self._build_advanced())
-
-        # ── progress + log ──
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.setVisible(False)
-        root.addWidget(self.progress)
+        lv.addWidget(self.progress)
 
         self.error_card = ErrorCard()
-        root.addWidget(self.error_card)
+        lv.addWidget(self.error_card)
 
+        lv.addWidget(self._section_label("结果"))
+        self.cards = {}
+        cg = QGridLayout()
+        cg.setSpacing(8)
+        for k, key in enumerate(["ROI RMSE", "ROI STD", "全脑 RMSE", "耗时"]):
+            cg.addWidget(self._make_card(key), k // 2, k % 2)
+        lv.addLayout(cg)
+
+        actions = QHBoxLayout()
+        self.btn_teensy = QPushButton("写入放大器")
+        self.btn_teensy.setObjectName("primaryBtn")
+        self.btn_teensy.setToolTip(
+            "把电流交给「电流下发」页并切换过去，在那里连接串口后上传。")
+        self.btn_teensy.clicked.connect(self._send_to_teensy)
+        self.btn_export = QPushButton("导出结果")
+        self.btn_export.clicked.connect(self._export)
+        actions.addWidget(self.btn_teensy, 1)
+        actions.addWidget(self.btn_export)
+        lv.addLayout(actions)
+        self.result_note = QLabel("")
+        self.result_note.setObjectName("hint")
+        self.result_note.setWordWrap(True)
+        lv.addWidget(self.result_note)
+        for w in (self.btn_teensy, self.btn_export):
+            w.setEnabled(False)
+
+        self.btn_log = QToolButton()
+        self.btn_log.setText("运行日志 ▾")
+        self.btn_log.setCheckable(True)
+        self.btn_log.setChecked(True)
+        self.btn_log.setObjectName("ghostBtn")
+        lv.addWidget(self.btn_log, 0, Qt.AlignLeft)
         self.log = QTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMinimumHeight(150)
-        self.log.setLineWrapMode(QTextEdit.NoWrap)
-        root.addWidget(self.log)
+        self.log.setMinimumHeight(110)
+        self.log.setLineWrapMode(QTextEdit.WidgetWidth)
+        lv.addWidget(self.log, 1)
+        self.btn_log.toggled.connect(lambda on: (self.log.setVisible(on),
+                                                 self.btn_log.setText("运行日志 ▾" if on else "运行日志 ▸")))
+        root.addWidget(left)
 
-        # ── results ──
+        # ── right: the maps; a note stands in until there is a result ──
+        right = QVBoxLayout()
+        right.setSpacing(0)
+        self.placeholder = QLabel("导入场图并开始匀场后，这里显示匀场前后的三视角场图、各通道电流和频率分布。")
+        self.placeholder.setObjectName("placeholder")
+        self.placeholder.setAlignment(Qt.AlignCenter)
+        self.placeholder.setWordWrap(True)
+        right.addWidget(self.placeholder, 1)
         self.results_box = self._build_results()
         self.results_box.setVisible(False)
-        root.addWidget(self.results_box, stretch=1)
+        self.results_box.installEventFilter(self)
+        right.addWidget(self.results_box, 1)
+        root.addLayout(right, 1)
+
+    def _section_label(self, text):
+        lab = QLabel(text)
+        lab.setObjectName("sectionLabel")
+        return lab
+
+    def eventFilter(self, obj, event):
+        """Show the placeholder exactly when the results panel is hidden."""
+        from PySide6.QtCore import QEvent
+        import shiboken6
+        # Teardown sends Hide events too, after some of these widgets are gone.
+        if not all(shiboken6.isValid(w) for w in (self, getattr(self, "placeholder", None),
+                                                  getattr(self, "btn_teensy", None),
+                                                  getattr(self, "btn_export", None)) if w is not None):
+            return False
+        if obj is getattr(self, "results_box", None) and event.type() in (QEvent.Show, QEvent.Hide):
+            shown = event.type() == QEvent.Show
+            self.placeholder.setVisible(not shown)
+            for w in (self.btn_teensy, self.btn_export):
+                w.setEnabled(shown)
+        return super().eventFilter(obj, event)
 
     def _build_advanced(self) -> QGroupBox:
         box = QGroupBox("高级设置")
@@ -285,15 +379,11 @@ class ShimWidget(QWidget):
         self.adv_box.setVisible(on)
         self.btn_adv.setText("高级设置 ▴" if on else "高级设置 ▾")
 
-    def _build_results(self) -> QGroupBox:
-        box = QGroupBox("结果")
+    def _build_results(self) -> QFrame:
+        box = QFrame()
+        box.setObjectName("card")
         v = QVBoxLayout(box)
-
-        self.cards = {}
-        cards = QHBoxLayout()
-        for key in ["ROI RMSE", "ROI STD", "全脑 RMSE", "耗时"]:
-            cards.addWidget(self._make_card(key))
-        v.addLayout(cards)
+        v.setContentsMargins(14, 12, 14, 12)
 
         # How much context to show. Cropping to the ROI loses the anatomy the
         # eye needs to judge whether the region even landed in the right place,
@@ -318,7 +408,7 @@ class ShimWidget(QWidget):
         self.fig = Figure(figsize=(11, 5), facecolor=self.p["fig_bg"])
         self.canvas = FigureCanvas(self.fig)
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.canvas.setMinimumHeight(300)
+        self.canvas.setMinimumHeight(640)
         v.addWidget(self.canvas, stretch=1)
 
         # ── dynamic-only: the current table, and one slice out of it ──
@@ -354,21 +444,6 @@ class ShimWidget(QWidget):
         self.dyn_box.setVisible(False)
         v.addWidget(self.dyn_box, stretch=1)
 
-        actions = QHBoxLayout()
-        self.btn_teensy = QPushButton("写入放大器")
-        self.btn_teensy.setObjectName("primaryBtn")
-        self.btn_teensy.setToolTip(
-            "把电流交给「Teensy 上传」页并切换过去，在那里连接串口后上传。")
-        self.btn_teensy.clicked.connect(self._send_to_teensy)
-        self.btn_export = QPushButton("导出结果")
-        self.btn_export.clicked.connect(self._export)
-        actions.addWidget(self.btn_teensy)
-        actions.addWidget(self.btn_export)
-        actions.addStretch()
-        self.result_note = QLabel("")
-        self.result_note.setObjectName("hint")
-        actions.addWidget(self.result_note)
-        v.addLayout(actions)
         return box
 
     def _make_card(self, label):
@@ -710,6 +785,8 @@ class ShimWidget(QWidget):
         self.app_state["optimal_currents"] = result.currents
         self.app_state["ch_names_active"] = result.channel_names
         self.app_state["currents_source"] = "one_click"
+        self.app_state["one_click_currents"] = result.currents
+        self.app_state["one_click_channel_names"] = result.channel_names
         self.app_state["b0_vol3d"] = result.b0
         self.app_state["b0_affine"] = result.affine
         self.app_state["b0_shimmed_vol"] = result.residual
@@ -727,6 +804,13 @@ class ShimWidget(QWidget):
         self.app_state["coil_channel_names"] = result.channel_names
         self.app_state["subject"] = result.subject
         self.app_state["subject_dir"] = str(result.nifti_dir)
+        # The magnitude the PFC was registered on, so the 系统匀场 page can
+        # register the temporal atlas with the same transform.
+        self.app_state["magnitude_path"] = (result.files or {}).get("magnitude")
+        # For the vendor-shim mode of the 系统匀场 page: the DICOM folder holds the scanner's own field map
+        # (PALB0Map) and the shim box of every series; the phase sidecar identifies the field-map series.
+        self.app_state["dicom_dir"] = self.dicom_dir
+        self.app_state["phase_path"] = (result.files or {}).get("phase")
         # The field map's own transmit frequency, so the 系统匀场 page can name
         # an absolute f0 rather than an offset whose baseline the operator has
         # to remember. None when the DICOM did not give one consistent value.
@@ -786,9 +870,9 @@ class ShimWidget(QWidget):
         p = self.p
         self.fig.clear()
         self.fig.set_facecolor(p["fig_bg"])
-        gs = self.fig.add_gridspec(2, 3, height_ratios=[1.35, 1], hspace=0.28,
-                                   wspace=0.06, left=0.03, right=0.97,
-                                   top=0.92, bottom=0.12)
+        gs = self.fig.add_gridspec(3, 3, height_ratios=[1, 1, 0.8], hspace=0.16,
+                                   wspace=0.03, left=0.06, right=0.92,
+                                   top=0.95, bottom=0.07)
 
         roi = r.roi_mask
         brain = r.brain_mask if r.brain_mask is not None else (r.b0 != 0)
@@ -801,52 +885,65 @@ class ShimWidget(QWidget):
         cmap = mcm.get_cmap("jet").copy()
         cmap.set_bad(color=p["fig_bg"])
 
+        # Show every cut in radiological-neutral RAS order (anterior up on the
+        # axial cut, face to the right on the sagittal) whatever order the
+        # converted series came out in.
+        zooms = np.ones(3)
+        to_ras = lambda a: np.asarray(a)
+        if r.affine is not None:
+            import nibabel as nib
+            aff = np.asarray(r.affine)
+            o = nib.orientations.ornt_transform(nib.io_orientation(aff), nib.orientations.axcodes2ornt("RAS"))
+            to_ras = lambda a: nib.orientations.apply_orientation(np.asarray(a), o)
+            zooms = np.sqrt((aff[:3, :3] ** 2).sum(0))[np.argsort(o[:, 0])]
+        b0r, resr = to_ras(r.b0).astype(float), to_ras(r.residual).astype(float)
+        roir, brainr = to_ras(roi).astype(bool), to_ras(brain).astype(bool)
+        show = brainr if mode in ("brain", "highlight") else roir
+
         # Centring on the volume can miss the ROI entirely -- the coronal
         # mid-slice of this data contains zero PFC voxels, which reads as a
         # failed registration when it is only a badly chosen slice.
-        if self.slice_at.currentData() == "roi" and roi.any():
-            idx = [int(round(v)) for v in np.argwhere(roi).mean(0)]
+        if self.slice_at.currentData() == "roi" and roir.any():
+            idx = [int(round(v)) for v in np.argwhere(roir).mean(0)]
         else:
-            idx = [n // 2 for n in r.b0.shape]
+            idx = [n // 2 for n in b0r.shape]
+        box = np.argwhere(show)
+        lo = np.maximum(box.min(0) - 2, 0) if len(box) else np.zeros(3, int)
+        hi = box.max(0) + 3 if len(box) else np.array(b0r.shape)
 
-        show = brain if mode in ("brain", "highlight") else roi
-
-        def cut(vol, axis):
-            sl = [slice(None)] * 3
-            sl[axis] = idx[axis]
-            out = np.asarray(vol[tuple(sl)]).T[::-1].astype(float)
-            mk = np.asarray(show[tuple(sl)]).T[::-1]
-            out[~mk] = np.nan
-            return out
-
-        def roi_slice(axis):
-            sl = [slice(None)] * 3
-            sl[axis] = idx[axis]
-            return np.asarray(roi[tuple(sl)]).T[::-1]
-
+        planes = [("矢状", lambda a: a[idx[0], lo[1]:hi[1], lo[2]:hi[2]].T, (zooms[1], zooms[2])),
+                  ("冠状", lambda a: a[lo[0]:hi[0], idx[1], lo[2]:hi[2]].T, (zooms[0], zooms[2])),
+                  ("轴位", lambda a: a[lo[0]:hi[0], lo[1]:hi[1], idx[2]].T, (zooms[0], zooms[1]))]
         im = None
-        for col, (name, axis) in enumerate([("Sag", 0), ("Cor", 1), ("Axi", 2)]):
-            ax = self.fig.add_subplot(gs[0, col])
-            half = np.concatenate([cut(r.b0, axis), cut(r.residual, axis)], axis=1)
-            im = ax.imshow(half, cmap=cmap, norm=norm, interpolation="nearest")
-            if mode == "highlight":
-                rs = roi_slice(axis)
-                if rs.any():
-                    both = np.concatenate([rs, rs], axis=1).astype(float)
-                    ax.contour(both, levels=[0.5], colors=["#000000"],
-                               linewidths=1.4)
-            ax.axis("off")
-            n_roi = int(roi_slice(axis).sum())
-            ax.set_title(f"{name} {idx[axis]}   before | after"
-                         + (f"   ROI {n_roi} px" if mode == "highlight" else ""),
-                         color=p["text_2"], fontsize=9)
+        for row, (vol, label) in enumerate(((b0r, "匀场前"), (resr, "匀场后"))):
+            for col, (name, cut, (sx, sy)) in enumerate(planes):
+                ax = self.fig.add_subplot(gs[row, col])
+                m = cut(show)
+                img = np.where(m, cut(vol), np.nan)
+                ext = (0, img.shape[1] * sx, 0, img.shape[0] * sy)
+                im = ax.imshow(img, cmap=cmap, norm=norm, origin="lower", extent=ext, interpolation="bilinear")
+                if mode == "highlight":
+                    rs = cut(roir)
+                    if rs.any():
+                        ax.contour(rs.astype(float), levels=[0.5], colors=["#000000"], linewidths=1.0,
+                                   origin="lower", extent=ext)
+                ax.set_axis_off()
+                v = img[np.isfinite(img)]
+                if v.size:
+                    ax.text(0.02, 0.03, f"σ {v.std():.1f} Hz", transform=ax.transAxes,
+                            color=p["text"], fontsize=8, va="bottom")
+                if row == 0:
+                    ax.set_title(name, color=p["text_2"], fontsize=9)
+                if col == 0:
+                    ax.text(-0.04, 0.5, label, transform=ax.transAxes, rotation=90, ha="right", va="center",
+                            color=p["text_2"], fontsize=9)
         if im is not None:
-            cb = self.fig.colorbar(im, ax=self.fig.axes[:3], shrink=0.82,
-                                   pad=0.01, aspect=28)
+            cax = self.fig.add_axes([0.935, 0.42, 0.012, 0.5])
+            cb = self.fig.colorbar(im, cax=cax)
             cb.ax.tick_params(colors=p["text_2"], labelsize=8)
             cb.set_label("Hz", color=p["text_2"], fontsize=9)
 
-        ax = self.fig.add_subplot(gs[1, :2])
+        ax = self.fig.add_subplot(gs[2, :2])
         style_axes(ax, p)
         colours = [p["series_pos"] if v >= 0 else p["series_neg"] for v in r.currents]
         ax.bar(range(len(r.currents)), r.currents, color=colours, width=0.62)
@@ -858,7 +955,7 @@ class ShimWidget(QWidget):
         ax.set_ylim(-limit, limit)
         ax.axhline(0, color=p["border"], linewidth=0.8)
 
-        ax = self.fig.add_subplot(gs[1, 2])
+        ax = self.fig.add_subplot(gs[2, 2])
         style_axes(ax, p)
         ax.hist(r.b0[roi].ravel(), bins=60, alpha=0.65,
                 color=p["series_neg"], label="before")

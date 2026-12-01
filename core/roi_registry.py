@@ -7,8 +7,11 @@ Sources, in the order they are tried per ROI:
 
   whole brain  the BET mask the pipeline just produced -- always available
   PFC          atlases/pfc_mask_v3.nii.gz, registered MNI -> native with ANTs
+  OFC          atlases/ofc_mask_mni.nii.gz (Harvard-Oxford Frontal Orbital + Frontal Medial
+               cortex + Subcallosal + Frontal Pole below MNI z = 0, max-prob thr25, closed to fill the midline),
+               with the PFC's transform
   temporal     a `*temporal_mask*.nii.gz` sitting next to the subject's data,
-               else nothing (there is no temporal atlas shipped)
+               else the shipped MNI temporal atlas, registered with the PFC's transform
 
 Registration output is cached under `<subject_dir>/roi_cache/` so switching
 ROIs back and forth does not re-register every time.
@@ -49,7 +52,8 @@ CUSTOM_KEY = "custom"
 ROIS = [
     ROI("whole_brain", "全脑", "BET 输出的脑掩膜，无需额外配准"),
     ROI("pfc", "前额叶 (PFC)", "MNI 图谱配准到被试空间", needs_registration=True),
-    ROI("temporal", "颞叶", "使用被试目录下已有的颞叶 mask"),
+    ROI("ofc", "眶额 (OFC)", "Harvard-Oxford 眶额 + 内侧额叶 + 胼胝体下 + 额极下部，补中线；MNI 图谱配准到被试空间", needs_registration=True),
+    ROI("temporal", "颞叶", "被试目录下已有的颞叶 mask；没有时用 MNI 图谱配准", needs_registration=True),
     ROI(CUSTOM_KEY, "自定义…", "导入自己的 mask 文件 (.nii / .nii.gz)"),
 ]
 
@@ -165,27 +169,60 @@ def _find_subject_mask(subject_dir: Path, *patterns) -> Path | None:
     return None
 
 
+#: Temporal-lobe atlas, MNI152 1 mm, shipped next to the PFC atlas.
+TEMPORAL_ATLAS = "temporal_mask_mni.nii.gz"
+#: Orbitofrontal atlas, MNI152 1 mm: Harvard-Oxford Frontal Orbital + Frontal Medial + Subcallosal cortex + Frontal
+#: Pole below MNI z = 0 (max-prob thr25), morphologically closed to fill the unlabelled midline, within the template
+#: brain and below MNI z = 5: the whole orbital surface above the sinuses.
+OFC_ATLAS = "ofc_mask_mni.nii.gz"
+#: The MNI -> native affine, kept so a second atlas reuses the registration
+#: instead of running it again and landing a slightly different transform.
+_XFM_NAME = "mni2native_affine.mat"
+
+
 def _register_pfc(magnitude: Path, brain_mask: np.ndarray,
                   ref_affine, ref_shape, cache_dir: Path, log) -> np.ndarray:
     """MNI PFC mask -> native space, via brain-to-brain affine registration."""
-    cached = cache_dir / "pfc_native.nii.gz"
-    if cached.is_file():
-        img = nib.load(str(cached))
-        log("  使用缓存的 PFC 配准结果")
-        return _resample_to(np.asanyarray(img.dataobj), img.affine,
-                            ref_affine, ref_shape)
-
     mni_path, pfc_path = find_atlases()
     if not mni_path or not pfc_path:
         raise ROIError(
             "找不到 MNI 图谱文件，无法生成前额叶 mask。\n"
             "请确认 atlases/ 下有 1MNI152_T1_1mm_brain.nii.gz 和 pfc_mask_v3.nii.gz。")
+    return _atlas_to_native(magnitude, brain_mask, ref_affine, ref_shape,
+                            cache_dir, log, pfc_path, "pfc_native.nii.gz", "PFC")
+
+
+def _register_temporal(magnitude: Path, brain_mask: np.ndarray,
+                       ref_affine, ref_shape, cache_dir: Path, log) -> np.ndarray:
+    """MNI temporal-lobe mask -> native space, with the same transform as the PFC."""
+    mni_path, pfc_path = find_atlases()
+    atlas = Path(pfc_path).with_name(TEMPORAL_ATLAS) if pfc_path else None
+    if not mni_path or atlas is None or not atlas.is_file():
+        raise ROIError(
+            "找不到颞叶图谱，无法生成颞叶 mask。\n"
+            f"请确认 atlases/ 下有 {TEMPORAL_ATLAS}，"
+            "或在被试目录下放一个 *_temporal_mask.nii.gz。")
+    return _atlas_to_native(magnitude, brain_mask, ref_affine, ref_shape,
+                            cache_dir, log, str(atlas), "temporal_native.nii.gz", "颞叶")
+
+
+def _atlas_to_native(magnitude: Path, brain_mask: np.ndarray, ref_affine, ref_shape,
+                     cache_dir: Path, log, atlas_path: str, cache_name: str,
+                     label: str) -> np.ndarray:
+    """Any MNI-space atlas -> native space through one cached affine."""
+    cached = cache_dir / cache_name
+    if cached.is_file():
+        img = nib.load(str(cached))
+        log(f"  使用缓存的{label}配准结果")
+        return _resample_to(np.asanyarray(img.dataobj), img.affine,
+                            ref_affine, ref_shape)
+    mni_path, _ = find_atlases()
 
     try:
         import ants
     except ImportError as e:
         raise ROIError(
-            "前额叶 ROI 需要 ANTsPy 做配准，当前环境没有安装。\n"
+            f"{label} ROI 需要 ANTsPy 做配准，当前环境没有安装。\n"
             "安装：pip install antspyx\n"
             "或改用「全脑」模式。") from e
 
@@ -206,29 +243,52 @@ def _register_pfc(magnitude: Path, brain_mask: np.ndarray,
     nib.save(nib.Nifti1Image(mag * bm.astype(np.float32), mag_img.affine),
              str(brain_path))
 
-    log("  配准 MNI → 被试空间 (ANTs affine, mattes MI) …")
     # Through ants_io, not ants directly: the cache dir sits under the subject
     # folder, whose name may be Chinese, and ITK cannot open such a path.
+    import shutil
     from core import ants_io
 
     fixed = ants_io.image_read(brain_path)
-    moving = ants_io.image_read(mni_path)
-    atlas = ants_io.image_read(pfc_path)
-    reg = ants.registration(fixed=fixed, moving=moving,
-                            type_of_transform="Affine",
-                            aff_metric="mattes", aff_sampling=32,
-                            aff_iterations=(2100, 1200, 1200, 100),
-                            aff_shrink_factors=(6, 4, 2, 1),
-                            aff_smoothing_sigmas=(3, 2, 1, 0),
-                            verbose=False)
-    native = ants.apply_transforms(fixed=fixed, moving=atlas,
-                                   transformlist=reg["fwdtransforms"],
-                                   interpolator="nearestNeighbor")
+    atlas = ants_io.image_read(atlas_path)
+    xfm = cache_dir / _XFM_NAME
+    if xfm.is_file():
+        log(f"  {label}：复用已有的 MNI → 被试空间变换")
+        with ants_io.ascii_inputs(xfm) as (xfm_ascii,):
+            native = ants.apply_transforms(fixed=fixed, moving=atlas,
+                                           transformlist=[xfm_ascii],
+                                           interpolator="nearestNeighbor")
+    else:
+        log("  配准 MNI → 被试空间 (ANTs affine, mattes MI) …")
+        moving = ants_io.image_read(mni_path)
+        reg = ants.registration(fixed=fixed, moving=moving,
+                                type_of_transform="Affine",
+                                aff_metric="mattes", aff_sampling=32,
+                                aff_iterations=(2100, 1200, 1200, 100),
+                                aff_shrink_factors=(6, 4, 2, 1),
+                                aff_smoothing_sigmas=(3, 2, 1, 0),
+                                verbose=False)
+        native = ants.apply_transforms(fixed=fixed, moving=atlas,
+                                       transformlist=reg["fwdtransforms"],
+                                       interpolator="nearestNeighbor")
+        shutil.copyfile(reg["fwdtransforms"][0], str(xfm))
     ants_io.image_write(native, cached)
 
     img = nib.load(str(cached))
     return _resample_to(np.asanyarray(img.dataobj), img.affine,
                         ref_affine, ref_shape)
+
+
+def _register_ofc(magnitude: Path, brain_mask: np.ndarray,
+                  ref_affine, ref_shape, cache_dir: Path, log) -> np.ndarray:
+    """MNI orbitofrontal mask -> native space, with the same transform as the PFC."""
+    mni_path, pfc_path = find_atlases()
+    atlas = Path(pfc_path).with_name(OFC_ATLAS) if pfc_path else None
+    if not mni_path or atlas is None or not atlas.is_file():
+        raise ROIError(
+            "找不到眶额图谱，无法生成眶额 mask。\n"
+            f"请确认 atlases/ 下有 {OFC_ATLAS}。")
+    return _atlas_to_native(magnitude, brain_mask, ref_affine, ref_shape,
+                            cache_dir, log, str(atlas), "ofc_native.nii.gz", "眶额")
 
 
 def get_roi_mask(key: str, *, b0_shape, b0_affine,
@@ -251,10 +311,15 @@ def get_roi_mask(key: str, *, b0_shape, b0_affine,
         found = _find_subject_mask(sdir, "*temporal_mask*.nii.gz",
                                    "*temporal*.nii.gz")
         if not found:
-            raise ROIError(
-                f"在 {sdir} 下没有找到颞叶 mask 文件。\n"
-                "本软件未内置颞叶图谱，请先准备 *_temporal_mask.nii.gz，"
-                "或改用「全脑」/「前额叶」。")
+            # No mask prepared for this subject: register the shipped atlas
+            # with the same transform the PFC used.
+            m = _register_temporal(Path(magnitude_path) if magnitude_path else None,
+                                   brain_mask, b0_affine, shape,
+                                   sdir / "roi_cache", log)
+            m = m & brain_mask.astype(bool)
+            if not m.any():
+                raise ROIError("配准得到的颞叶 mask 与脑掩膜没有交集，配准可能失败。")
+            return m
         log(f"  使用 {found.name}")
         img = nib.load(str(found))
         m = _resample_to(np.asanyarray(img.dataobj), img.affine,
@@ -272,6 +337,18 @@ def get_roi_mask(key: str, *, b0_shape, b0_affine,
             raise ROIError(
                 "配准得到的前额叶 mask 与脑掩膜没有交集，配准可能失败。\n"
                 "建议改用「全脑」，或检查幅值图像质量。")
+        return m
+
+    if key == "ofc":
+        if sdir is None:
+            raise ROIError("眶额 ROI 需要被试目录来缓存配准结果。")
+        m = _register_ofc(Path(magnitude_path) if magnitude_path else None,
+                          brain_mask, b0_affine, shape, sdir / "roi_cache", log)
+        m = m & brain_mask.astype(bool)
+        if not m.any():
+            raise ROIError(
+                "配准得到的眶额 mask 与脑掩膜没有交集，配准可能失败。\n"
+                "建议检查幅值图像质量，或改用「前额叶」。")
         return m
 
     raise ROIError(f"未知的 ROI：{key}")

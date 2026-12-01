@@ -86,9 +86,8 @@ if not _model_files:
 # of a release. They are excluded by name, and `scripts/check_package.py`
 # fails the build if one reappears, so adding a new one cannot leak silently.
 _RESEARCH_ONLY = {
-    'controllability_audit.py',   # route 1
-    'pfc_guarded_joint.py',       # route 2
-    'cvar_shim.py',               # route 5
+    # controllability_audit.py ships: core/geometry_shim.py (system-shim page,
+    # EPI-geometry objective) takes its factorised least-squares/SOCP helpers.
     'subject_split.py',           # train/validation/test split
     'sh_canonical.py',            # SH basis comparison against SF_v2
 }
@@ -137,8 +136,8 @@ a = Analysis(
     # reaches its solvers through try/except so a missing one is not an error.
     # The build ships CLARABEL and SCS, which is what the SOCP page solves
     # with. Dropping both takes the package from 724 MB to ~600 MB.
-    excludes=['PyQt5', 'PyQt6', 'torch', 'tkinter', 'IPython',
-              'pyarrow', 'cvxopt'],
+    excludes=(['PyQt5', 'PyQt6', 'torch', 'tkinter', 'IPython',
+               'pyarrow', 'cvxopt']),
     noarchive=False,
     optimize=0,
 )

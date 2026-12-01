@@ -44,6 +44,8 @@ class Coil:
     channel_count: int = 0
     fieldmap_dir: Path = field(default_factory=Path)
     current_limit_a: float = 3.0
+    #: sum |I| over all channels, in A, that the amplifier supply can deliver; 0 = no array-wide cap.
+    total_current_limit_a: float = 0.0
     is_default: bool = False
     imported: bool = False
     source_json: Path = field(default_factory=Path)
@@ -324,6 +326,7 @@ def _load_one(path: Path) -> Coil:
         channel_count=int(raw.get("channel_count", 0)),
         fieldmap_dir=fm_path,
         current_limit_a=float(raw.get("current_limit_a", 3.0)),
+        total_current_limit_a=float(raw.get("total_current_limit_a", 0.0) or 0.0),
         is_default=bool(raw.get("default", False)),
         imported=bool(raw.get("imported", False)),
         source_json=path,

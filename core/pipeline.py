@@ -549,7 +549,8 @@ def run_pipeline(dicom_dir: str | os.PathLike,
         log("[3/3] 逐层优化电流 …")
         dyn = optimize_per_slice(res.b0, res.brain_mask, res.coil_maps,
                                  lambda_penalty, coil.current_limit_a,
-                                 log_cb=log)
+                                 log_cb=log,
+                                 total_limit=coil.total_current_limit_a or None)
         res.slice_currents = dyn["currents"]
         res.slice_rmse_before = dyn["rmse_before"]
         res.slice_rmse_after = dyn["rmse_after"]
@@ -572,7 +573,8 @@ def run_pipeline(dicom_dir: str | os.PathLike,
         sol = optimize_currents(res.b0, res.roi_mask.astype(np.float32),
                                 res.coil_maps, lambda_penalty,
                                 coil.current_limit_a, log_cb=log,
-                                outside_mask=res.brain_mask)
+                                outside_mask=res.brain_mask,
+                                total_limit=coil.total_current_limit_a or None)
         res.currents = sol["currents"]
         res.residual = sol["residual"]
         res.stats = sol["stats"]

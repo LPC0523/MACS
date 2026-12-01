@@ -168,7 +168,7 @@ def joint_optimize(b0, basis, brain_mask, temporal_mask, pfc_array, n_pfc,
                    sh_terms=None, sh_bounds=None,
                    lambda_pfc_low=0.0, adaptive_weights=False,
                    scanner_baseline=None, scanner_limits=None,
-                   roi_mask=None, lambda_rest=1.0):
+                   roi_mask=None, lambda_rest=1.0, pfc_itot=None):
     """Joint system-SH + local-coil solve, with the coils projected off the harmonics first.
 
     Each coil map is split by weighted least squares against the harmonic basis
@@ -259,7 +259,7 @@ def joint_optimize(b0, basis, brain_mask, temporal_mask, pfc_array, n_pfc,
 
     sol = solve_adaptive_joint(
         b0, brain, [basis[n] for n in sh_terms], coil_maps,
-        sh_bounds=sh_bounds, imax=pfc_imax,
+        sh_bounds=sh_bounds, imax=pfc_imax, itot=pfc_itot,
         # lam_sh / lam_pfc keep their existing meaning: harmonic and current
         # regularisation. The UI spin boxes feed straight through.
         lambda_sh=lam_sh, lambda_current=lam_pfc,

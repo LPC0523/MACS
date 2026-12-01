@@ -7,6 +7,200 @@ what it says about itself: `sha256sum MACS.exe` against the table below.
 
 ## v1.5.6 — unreleased
 
+Build 2026-12-01 (`release/MACS_v1.5.6_20261201.zip`, commit dd73ffd; new window, OFC system shim, 30 A cap;
+`check_package.py` passed, packaged `--selftest` passed):
+- MACS.exe  `44d92cc9a3269b134086617a209532810279a7f24cc85443f69d76180830b06c`
+- zip       `0f66b41535e6e1a682b342bcda995862509ab44b7f2277c1360909914f01a086`
+
+Scanning build 2026-11-30 (`release/MACS_v1.5.6_20261130b.zip`, uncommitted tree on f9e8b31):
+- MACS.exe  `01e920534aa9cbb0ec6e8830c08a26f8dfc3fca340772de7fe9ee21b392cab48`
+- zip       `ef02b2f974b7e3c188943d36ad442e85decb0d1ba00b3f54c13afd21e75b800b`
+
+### Added — total-current limit for the array: sum |I| <= 30 A (after build 20261130b; not in that zip)
+
+The amplifier supply delivers at most 30 A summed over the channels it drives (user, 2026-12-01); twelve
+channels at their +-3 A limit could ask for 36 A. Per-channel limits are unchanged.
+
+- Config: `total_current_limit_a` per coil (`pfc_12ch.json`: 30.0; absent = no cap).
+- One-click and dynamic (`shim_optimize.optimize_currents`, `total_limit`) and the system-shim RMSE objective
+  (`adaptive_joint._optimize_joint`, `itot`): L-BFGS-B takes per-variable bounds only, so the free solution is
+  kept when it is within the cap and otherwise the same objective is re-solved with SLSQP, each capped current
+  split into positive and negative parts (`core/current_limits.py`). The log says when the cap bound.
+- OFC objectives and the geometry objective (cvxpy): `cp.norm1(I) <= cap` in `_solve_ls(l1=...)`.
+- Upload: the Teensy page refuses a static upload, a dynamic table row, or a manual channel setting whose
+  sum |I| (with the other channels' set values) would exceed `TOTAL_CURRENT_LIMIT` = 30 A. It refuses rather
+  than scales down, because a scaled set of currents is a shim nobody solved for.
+- `tests/test_total_current.py`: the cap holds in each solver, binds when it should, and leaves a solution
+  under the cap unchanged.
+
+### Fixed — results page scored the OFC system-shim stage about 0 Hz (after build 20261130b; not in that zip)
+
+The OFC objectives (`vendor_ofc`, `vendor_ofc_sh`) are solved on the field the EPI sees, about its brain mean,
+because the EPI re-centres its frequency before every series. The results page scored that stage about 0 Hz
+(`evaluate_masks`), so a solution that moved the brain mean read as worse: on a test session the solver gave
+OFC RMSE 88.1 -> 61.6 Hz while the results page showed 101.2 -> 106.4 Hz, because the brain mean went from
++30.3 to +77.6 Hz, which the scanner removes. For these objectives the system-shim page now hands the results
+page both fields with their own brain mean removed; the cards and maps match the solver (88.2 -> 61.5 Hz).
+The one-click stage and the RMSE / SH-only objectives are unchanged.
+
+`.buildenv` has no cvxpy, so `MACS --selftest` and the joint solves fail there; it is not the build
+environment. `build.bat` runs `pyinstaller` from `D:\Scripts` (D:\python.exe, cvxpy 1.9.2 + clarabel), and the
+scanning build `MACS_v1.5.6_20261130b` bundles both. cvxpy is used only by `core/controllability_audit._solve_ls`,
+which `core/vendor_shim.solve_array_ofc` (OFC objectives) and `core/geometry_shim` call.
+
+### Changed — new window layout and theme (after build 20261130b; not in that zip)
+
+The left navigation list is gone. The window is now a top bar, a four-step workflow strip and one workbench:
+top bar = logo, MACS wordmark, the two utilities outside the scan sequence (B0 图处理, 系统自检), theme and
+language; strip = 一键匀场 → 系统匀场 (optional) → 电流下发 → 结果复核, each marked done from the shared state;
+bottom strip = B0 / currents / driver status. Stack indices are unchanged (pages still navigate by index and
+the smoke test walks the stack). In-page headings are hidden because the strip names the page.
+
+Theme: warm paper ground, ink text, one deep-teal accent (dark mode: charcoal with a lighter teal), 6–8 px
+corners, monospace wordmark and status text. Matplotlib series colours follow the new accent.
+
+One-click page is a workbench: a parameter column (field map, coil and region, advanced, run, result cards,
+send/export, collapsible log) beside the maps. The maps are a before/after × sagittal/coronal/axial grid in
+RAS orientation with σ per cut (was two small side-by-side strips), with currents and the histogram below.
+A Hide event during teardown reached the new show/hide filter after its widgets were deleted and crashed the
+window test; the filter now checks the widgets are still valid.
+
+### Fixed — one-click page slice labels (after build 20261130b; not in that zip)
+
+The one-click result panel named its three cuts Sag/Cor/Axi by array axis 0/1/2. This scanner's converted
+maps come out with A-P first, so the panel titled the coronal cut "Sag" and the sagittal cut "Cor". The
+planes are now read from the affine (`_planes_by_axis`, `widgets/shim_widget.py`), and the panel shows the
+cuts in Sag, Cor, Axi order. The results page already did this.
+
+### Changed — system-shim page layout, field-map state check
+
+The page opens on the OFC objective: its six inputs sit in two rows (nothing runs off the right edge), the
+console-SH table and the RMSE weights are hidden while it is selected (mode A enters no SH), the array is
+ticked automatically and the button reads 计算眶额匀场电流. Number boxes are wider. The one-click page opens on
+ROI 眶额. Mode A now checks the field map's shim state from the data (order <= 2 share of the brain's field
+variance; volume 3-9%, default 77-86%) and warns when it disagrees with the selected mode -- choosing volume for
+a default map gave a rest-of-brain RMSE of 146 instead of 68 Hz on a test session.
+
+### Added — OFC objective with the console harmonics (`vendor_ofc_sh`, now the default)
+
+Entering the harmonics in the EPI prescan after the first EPI keeps them (the scanner reuses its adjustment
+while nothing changes), so the console SH can be designed with the array. Same OFC objective; the 8 SH changes are
+variables within the console window, the baseline is the prescan's values after the first EPI. Guard against
+the array and the SH cancelling: with the SH reset to the scanner's and the currents on, the rest of the brain
+and the OFC each stay within (1 + SH 重置保护) x their array-off RMS (default 10%). On 14 sessions: OFC std
+equivalent order 4.2-4.4 (currents only 3.7; unguarded 5.0, whose reset field was far worse than no array).
+Test session (2026-11-11): OFC offset 57 -> 14 Hz, RMSE 110 -> 85 Hz; if reset, OFC RMSE 121 Hz (array off 110). The
+currents-only objective stays as 「眶额 · 只下发电流」.
+
+### Fixed — results page showed the one-click volumes for every stage
+
+The stage selector changed the metric cards but the images and the histogram always showed the one-click
+residual, and the current chart showed whichever solve ran last. Each stage now carries its own before / after
+volumes and currents; the system-shim stage in mode A is shown against the EPI field with the array off (the
+scanner's own shim), which is what its statistics are computed against. Plane names follow the affine
+(converted series can be P-L-S ordered, which put "Sag" on a coronal slice). The current chart reports RMS and
+the number of channels at the limit.
+
+### Removed — exploratory routes and superseded objectives
+
+CVaR shim (route 5), guarded joint (route 2) and the linear-encoding simulation (closed, negative) with their
+widgets, workers, tests and research scripts. System-shim objectives "EPI 几何" (SH + array jointly, which the
+scanner's volume shim overwrites) and "模式 A · PFC 几何" (superseded by the OFC objective). The core geometry
+solver stays: the SH-only objective and the self-test use it.
+
+### Added — orbitofrontal (OFC) target region
+
+New ROI `眶额 (OFC)` on the one-click page. Every system-shim objective (mode A, geometry, RMSE) uses the
+selected ROI as its target, so choosing OFC points the array at the orbital surface above the sinuses
+instead of the whole PFC. Atlas `atlases/ofc_mask_mni.nii.gz` (MNI152 1 mm): Harvard-Oxford Frontal Orbital +
+Frontal Medial + Subcallosal cortex + Frontal Pole below MNI z = 0 (max-prob thr25), closed to fill the
+unlabelled midline, within the template brain, below MNI z = 5; registered with the PFC's transform.
+Simulation (new10, 14 sessions, predicted): OFC offset from the brain mean roughly halves with one static
+current set, rest of brain within 1.03 x.
+
+### Added — OFC objective in mode A (`vendor_ofc`, recommended)
+
+`眶额 · 频偏 + 三方向梯度`: on the field the scanner's volume shim leaves (mode A, currents only),
+minimise w_off * mean_T (f - f_brain)^2 + sum_a d_a^2 * mean_core (df/da)^2 over the selected ROI, with the
+brain outside it held to 1.03 x its RMS with the array off. d_a is the EPI voxel (2 mm in plane, the slice
+thickness through plane), so the gradient terms are the intravoxel dephasing that sets the signal loss.
+`core/vendor_shim.solve_array_ofc`, UI inputs 频偏权重 (default 0.03) and EPI 层厚.
+w_off = 0.03 from a sweep (0-1) on 14 sessions: OFC offset 63 -> 31 Hz, OFC RMSE -17%, predicted loss
+-0.9 pp (14/14), rest x1.03. `tests/test_vendor_ofc.py` added.
+
+### Added — vendor volume shim, mode A (array currents only)
+
+On the 5 T scanner every EPI series re-runs a volume shim (f0 + SH8, least squares over all signal voxels in
+the series' shim box) from the scanner's own low-resolution field map, PALB0Map, and overwrites the console.
+`core/vendor_shim.py` reproduces that fit offline: it finds the PALB0Map in the dropped DICOM folder, reads
+the shim box from the private tag (0065,1039), moves the high-resolution field map from its own shim state to
+the EPI's (`transfer_field`), and designs the array currents on that field with the geometry objective.
+New system-shim objective `EPI 几何 · 厂商 volume 匀场下只下发电流（模式 A）`, with the EPI box (BOLD or DTI
+preset), its centre offset and the field-map shim mode as inputs.
+
+- Valid when the PALB0Map was taken with the array off and the EPI does not tick "B0map online"; the log
+  warns if a newer PALB0Map exists.
+- The SH table shows no values to enter. The predicted scanner change is logged for read-back only.
+- Retrospective simulation (18 participants): currents designed for console SH that the scanner then
+  overwrites made worst-region DTI displacement worse than the scanner shim alone (3.87 -> 5.33 mm);
+  mode A gives 3.39 mm (18/18).
+- BOLD and DTI boxes give different scanner shims, and on S01 the currents differ by up to 3 A, so currents
+  should be computed per protocol.
+- Assumptions still to verify on the scanner: reuse of the latest PALB0Map, signal threshold, box sign
+  convention, default-shim orders. `tests/test_vendor_shim.py` added.
+
+### Changed — scanning build carries static shimming only
+
+`core/edition.py` (`STATIC_ONLY = True`) drops the linear-encoding page from the
+window and its modules from the package, and hides the slice-wise dynamic mode
+on the one-click page. Pages kept: one-click, system shim, Teensy upload,
+results, B0 map, self-check. Set the flag to False for the research build.
+
+### Fixed — the EPI-geometry objective could not run from a package
+
+`core/geometry_shim.py` imports its solver helpers from
+`core/controllability_audit.py`, which `macs.spec` excluded as research-only.
+It now ships, and `--selftest` solves a small geometry problem against the
+packaged modules.
+
+### Added — SH-only condition: centred least squares
+
+A third objective on the system-shim page, `仅 SH：全脑最小二乘（f0 由扫描仪重新校准，不用线圈）`
+(`core/geometry_shim.solve_sh_centred`): scanner harmonics only, whole-brain
+least squares with the uniform offset free, no regularisation, inside the
+console window. It is the SH-only reference the geometry objective is held
+against. The RMSE path solves with `centre=False`, which spends the harmonics on
+the uniform offset; the EPI protocols re-adjust f0 before every series, so that
+offset is not error for them. On the retrospective cohort freeing it took the
+SH-only whole-brain std from 53.1 to 48.1 Hz (median; S06 89.1 -> 57.1).
+`tests/test_sh_centred.py` added.
+
+### Changed — PFC weight of the geometry objective
+
+`solve_geometry_shim(..., w_pfc=1.0)` weights the PFC term against the temporal
+one; the system-shim worker passes 2.0. On the retrospective cohort (28
+participants, predicted DTI displacement) w = 2 gave the lowest worst-region
+displacement (3.31 mm vs 3.40 at w = 1, 3.83 MACS RMSE, 3.84 SH only).
+
+### Added — EPI-geometry objective on the system-shim page
+
+A second objective, `EPI 几何：前额叶 + 颞叶区域频率对齐` (`core/geometry_shim.py`).
+It minimises the mean-square deviation of the PFC and temporal fields from the
+brain mean frequency plus a phase-encode gradient penalty (w = 256, dy = 2 mm),
+with the rest of the brain held within 3% of the scanner-harmonics-only
+solution. RMSE remains the default.
+
+- The variables are the console delta and the coil currents themselves, so the
+  console window is enforced on what is actually sent (no `theta - K i` step).
+- The temporal ROI is generated from a shipped MNI atlas
+  (`atlases/temporal_mask_mni.nii.gz`) with the same affine as the PFC; the
+  transform is cached as `roi_cache/mni2native_affine.mat`.
+- The log reports predicted BOLD and DTI PFC/temporal displacement against the
+  SH-only reference.
+- Checked against the research implementation on S01, S07, S20 and S23
+  (identical to 0.01 Hz / 0.01 mm); `tests/test_geometry_shim.py` added.
+- Predicted fields only: no prospective EPI validation yet.
+
 ### Fixed — the PFC array was making the PFC worse
 
 Adding the 12-channel prefrontal array under the shipping whole-brain objective

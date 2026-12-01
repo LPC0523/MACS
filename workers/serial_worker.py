@@ -8,6 +8,8 @@ from PySide6.QtCore import QThread, Signal
 
 
 CURRENT_LIMIT = 3.5  # Hardware safety limit (A)
+#: The amplifier supply: sum |I| over all channels it drives at once, A (user, 2026-12-01).
+TOTAL_CURRENT_LIMIT = 30.0
 
 
 class SerialReaderWorker(QThread):

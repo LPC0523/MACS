@@ -54,9 +54,6 @@ LIBRARY_DATA_MARKERS = ("pydicom/data", "pydicom\data",
 ALLOWED_NIFTI_DIRS = ["atlases", "coils"]
 
 RESEARCH_ONLY = [
-    "controllability_audit.py",
-    "pfc_guarded_joint.py",
-    "cvar_shim.py",
     "subject_split.py",
     "sh_canonical.py",
 ]
@@ -67,13 +64,6 @@ REQUIRED = [
     "core/shim_state.py",
     "core/hybrid_shim.py",
     "core/adaptive_joint.py",
-    "core/linear_encoding_waveform.py",
-    "core/linear_encoding_model.py",
-    "core/linear_encoding_metrics.py",
-    "core/linear_encoding_pareto.py",
-    "core/linear_encoding_run.py",
-    "core/linear_encoding_frames.py",
-    "core/linear_encoding_export.py",
     "core/spatial_grid.py",
     "atlases/1MNI152_T1_1mm_brain.nii.gz",
     "atlases/pfc_mask_v3.nii.gz",
@@ -207,15 +197,13 @@ def main() -> int:
     # bundle, which is the mistake this replaced.
     if exe.is_file():
         so = (globals().get("_selftest_out") or "")
-        if "linear encoding SOCP" in so and "[OK]   linear encoding SOCP" in so:
-            line = next(l for l in so.splitlines()
-                        if l.startswith("[OK]   linear encoding SOCP"))
-            print("[OK]   packaged SOCP solves: %s" % line.split(":", 1)[1].strip())
+        if "[OK]   EPI-geometry shim SOCP solves" in so:
+            print("[OK]   packaged SOCP solves (geometry-shim cone program)")
         else:
             fails.append("packaged SOCP did not solve")
-            bad = [l for l in so.splitlines() if "linear encoding" in l
+            bad = [l for l in so.splitlines() if "geometry" in l
                    or "cvxpy" in l]
-            print("[FAIL] packaged linear encoding: %s"
+            print("[FAIL] packaged SOCP: %s"
                   % (" | ".join(bad)[:160] or "no report in --selftest"))
         if "[OK]   cvxpy" in so:
             print("[OK]   %s" % next(l for l in so.splitlines()

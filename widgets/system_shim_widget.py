@@ -14,7 +14,11 @@ all come from `app_state`, put there by the one-click run -- a second copy of
 any of them could disagree with the first, and then the two pages answer the
 same question differently with nothing on screen to explain why.
 
-The objective is whole-brain RMSE. There is no temporal-lobe protection term.
+Three objectives. The default, 眶额 in mode A (`core.vendor_shim.solve_array_ofc`), designs the array
+currents on the field the scanner's own volume shim leaves before each EPI (SH set by the scanner, not
+entered): a small weight on the OFC's mean offset plus the field gradients in all three directions, with
+the brain outside the OFC held to its array-off RMS. Region-weighted RMSE (`joint_optimize`, SH entered at
+the console) and SH-only centred least squares remain for protocols that keep the console harmonics.
 """
 import os
 import json
@@ -26,7 +30,7 @@ from PySide6.QtWidgets import (
     QLabel, QPushButton, QGroupBox, QLineEdit, QTextEdit,
     QDoubleSpinBox, QFileDialog, QMessageBox, QProgressBar,
     QTableWidget, QTableWidgetItem, QHeaderView, QSlider, QFrame,
-    QCheckBox, QToolButton, QMenu,
+    QCheckBox, QToolButton, QMenu, QComboBox,
 )
 from PySide6.QtCore import Qt, Slot, Signal
 from PySide6.QtGui import QColor
@@ -240,8 +244,10 @@ class SystemShimWidget(QWidget):
         self.empty_label.setVisible(False)
         layout.addWidget(self.empty_label)
         layout.addWidget(self._build_mode())
-        layout.addWidget(self._build_step2())
+        self.step2_box = self._build_step2()
+        layout.addWidget(self.step2_box)
         layout.addWidget(self._build_step5())
+        self._toggle_objective()
 
         self.btn_run = QPushButton("联合优化")
         self.btn_run.setObjectName("primaryBtn")
@@ -303,6 +309,8 @@ class SystemShimWidget(QWidget):
             self.cb_joint.setToolTip("请先在「一键匀场」页面加载数据并完成计算")
         else:
             self.cb_joint.setToolTip("")
+            if self.cb_objective.currentData() in ("vendor_ofc", "vendor_ofc_sh"):
+                self.cb_joint.setChecked(True)      # the OFC objectives need the array
         self.coil_label.setText(
             f"{self._coil_name()} · ±{self._coil_imax():g} A" if have_coil else "")
         if hasattr(self, "curr_section"):
@@ -329,8 +337,8 @@ class SystemShimWidget(QWidget):
             self.chk_roi.setEnabled(False)
             self.lam_rest.setEnabled(False)
             self.roi_note.setText(
-                "一键匀场未留下目标区 ROI —— 本页将按全脑等权求解。"
-                "若要优先保证前额叶，请在一键匀场页选择前额叶 ROI 后重跑。")
+                "一键匀场未留下目标区 ROI。眶额目标需要在一键匀场页选择「眶额」后重跑；"
+                "RMSE 目标将按全脑等权求解。")
             return
 
         roi = _np.asarray(roi, dtype=bool)
@@ -346,6 +354,7 @@ class SystemShimWidget(QWidget):
         n = int((roi & brain).sum())
         frac = 100.0 * n / max(int(brain.sum()), 1)
         name = self.app_state.get("roi_label") or "目标区"
+        self.chk_roi.setText(f"优先保证目标区（{name}）")
         self.roi_note.setText(
             f"目标区：{name}，{n:,} 体素，占全脑 {frac:.1f}%。"
             "不加权时线圈的自由度会被其余脑区占去。")
@@ -393,9 +402,24 @@ class SystemShimWidget(QWidget):
             v = 0.0
         return v if v > 0 else 3.0
 
+    def _coil_itot(self):
+        """Array-wide total-current cap (sum |I|, A) from the coil's config, or None."""
+        try:
+            v = float(getattr(self.coil, "total_current_limit_a", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            v = 0.0
+        return v if v > 0 else None
+
     def _on_mode_changed(self, joint: bool):
         """Show or hide everything that only means something with a coil."""
-        self.btn_run.setText("联合优化" if joint else "计算系统匀场")
+        if not hasattr(self, "btn_run"):        # called while the page is still being built
+            return
+        if hasattr(self, "cb_objective") and self.cb_objective.currentData() == "vendor_ofc_sh":
+            self.btn_run.setText("计算眶额匀场（SH + 电流）")
+        elif hasattr(self, "cb_objective") and self.cb_objective.currentData() == "vendor_ofc":
+            self.btn_run.setText("计算眶额匀场电流")
+        else:
+            self.btn_run.setText("联合优化" if joint else "计算系统匀场")
         if hasattr(self, "curr_box"):
             self.curr_box.setVisible(joint)
 
@@ -486,7 +510,7 @@ class SystemShimWidget(QWidget):
         box.setDecimals(1)
         box.setSingleStep(10.0)
         box.setValue(float(self.shim_state.bounds.get(name, 0.0)))
-        box.setFixedWidth(88)
+        box.setFixedWidth(108)
         box.setToolTip(f"{LABEL[name]} 允许偏离当前值的幅度；0 = 锁定")
         self.bound_boxes[name] = box
         return box
@@ -502,29 +526,102 @@ class SystemShimWidget(QWidget):
         box.setDecimals(1)
         box.setSingleStep(1.0)
         box.setValue(float(self.shim_values.get(name, 0.0)))
-        box.setFixedWidth(90)
+        box.setFixedWidth(108)
         self.sh_boxes[name] = box
         return box
 
     def _build_step5(self):
         box = QGroupBox("优化参数")
         outer = QVBoxLayout(box)
-        outer.setSpacing(8)
+        outer.setSpacing(10)
+
+        # Objective first: it decides which of the controls below mean anything. The OFC objective in mode A is
+        # the scanning default; RMSE (SH + array, SH entered at the console) and SH-only remain for scanners or
+        # protocols that keep the console harmonics.
+        orow = QHBoxLayout()
+        orow.setSpacing(12)
+        lab = QLabel("优化目标")
+        lab.setStyleSheet("font-weight: 600;")
+        orow.addWidget(lab)
+        self.cb_objective = QComboBox()
+        self.cb_objective.addItem("眶额 · SH + 线圈联合（SH 在第一个 EPI 后的 prescan 输入，推荐）", "vendor_ofc_sh")
+        self.cb_objective.addItem("眶额 · 只下发电流（SH 用扫描仪的 volume 匀场）", "vendor_ofc")
+        self.cb_objective.addItem("区域加权 RMSE（SH + 线圈，需在控制台输入 SH）", "rmse")
+        self.cb_objective.addItem("仅 SH：全脑最小二乘（不用线圈）", "sh_ls")
+        self.cb_objective.setToolTip(
+            "眶额目标：在厂商 volume 匀场之后（SH 由扫描仪自己设，不要输入），只算线圈电流。"
+            "让眶额平均频率靠近全脑（小权重），并压低三个方向的场梯度（体素内去相位 = 信号丢失）；"
+            "眶额以外的脑区不比线圈关闭时差超过预算。\n"
+            "需要一键匀场页选择「眶额」，并拖入含 PALB0Map 的 DICOM 文件夹。")
+        self.cb_objective.setMinimumWidth(420)
+        orow.addWidget(self.cb_objective, 1)
+        outer.addLayout(orow)
+
+        self.roi_note = QLabel("")
+        self.roi_note.setObjectName("hint")
+        self.roi_note.setWordWrap(True)
+        outer.addWidget(self.roi_note)
+
+        # ── OFC (mode A) parameters: two rows of three, so nothing runs off the right edge ──
+        self.ofc_panel = QWidget()
+        g = QGridLayout(self.ofc_panel)
+        g.setContentsMargins(0, 4, 0, 0)
+        g.setHorizontalSpacing(14)
+        g.setVerticalSpacing(10)
+        self.rest_budget = self._make_lam(0.0, 20.0, 3.0, 0.5, decimals=1)
+        self.rest_budget.setToolTip("目标区以外的脑区 RMS 相对线圈关闭时允许变差的百分比")
+        self.w_off = self._make_lam(0.0, 10.0, 0.03, 0.01, decimals=3)
+        self.w_off.setToolTip("眶额频偏项权重（0.03 = 14 人仿真选定：频偏约减半，预测信号丢失不增加；0 = 只管梯度）")
+        self.slice_mm = self._make_lam(1.0, 6.0, 2.0, 0.5, decimals=1)
+        self.slice_mm.setToolTip("EPI 层厚（mm），用于穿层方向的去相位项；层内按 2 mm")
+        self.cb_epi_kind = QComboBox()
+        self.cb_epi_kind.addItem("BOLD 框 250×250×175 mm", "BOLD")
+        self.cb_epi_kind.addItem("DTI 框 190×190×140 mm", "DTI")
+        self.epi_dz = self._make_lam(-80.0, 80.0, 0.0, 1.0, decimals=1)
+        self.epi_dz.setToolTip("EPI 层块中心相对场图层块中心的上下偏移（mm，向头为正）")
+        self.cb_fm_mode = QComboBox()
+        self.cb_fm_mode.addItem("volume 匀场（0–2 阶）", 2)
+        self.cb_fm_mode.addItem("default（未匀场）", 0)
+        self.reset_budget = self._make_lam(0.0, 100.0, 10.0, 1.0, decimals=0)
+        self.reset_budget.setToolTip(
+            "万一扫描仪把 SH 重置回自己的 volume 匀场（电流仍开），其余脑区 RMS 最多比线圈关闭时差多少（%）。\n"
+            "防止线圈产生大的低阶场再让 SH 抵消：那样 SH 一旦被重置，场会比不匀场还差。"
+            "10% = 14 人仿真选定（等效 4.4 阶；不加保护 5.0 阶，但重置后严重恶化）。")
+        cells = [("其余脑区预算 %", self.rest_budget), ("频偏权重", self.w_off), ("EPI 层厚 mm", self.slice_mm),
+                 ("EPI 匀场框", self.cb_epi_kind), ("EPI 中心偏移 mm", self.epi_dz), ("场图匀场模式", self.cb_fm_mode),
+                 ("SH 重置保护 %", self.reset_budget)]
+        self._reset_widgets = []
+        for k, (txt, w) in enumerate(cells):
+            r, c = divmod(k, 3)
+            l = QLabel(txt)
+            l.setObjectName("hint")
+            g.addWidget(l, r, 2 * c, alignment=Qt.AlignRight | Qt.AlignVCenter)
+            g.addWidget(w, r, 2 * c + 1, alignment=Qt.AlignLeft)
+            if w is self.reset_budget:
+                self._reset_widgets = [l, w]
+        g.setColumnStretch(6, 1)
+        self.flow_note = QLabel("")
+        self.flow_note.setObjectName("hint")
+        self.flow_note.setWordWrap(True)
+        g.addWidget(self.flow_note, 3, 0, 1, 7)
+        outer.addWidget(self.ofc_panel)
+        # kept for callers that toggle these groups
+        self._geo_widgets = [self.rest_budget]
+        self._ofc_widgets = [self.w_off, self.slice_mm]
+        self._vendor_widgets = [self.cb_epi_kind, self.epi_dz, self.cb_fm_mode]
+
+        # ── RMSE / SH-only parameters ──
+        self.rmse_panel = QWidget()
+        rv = QVBoxLayout(self.rmse_panel)
+        rv.setContentsMargins(0, 4, 0, 0)
+        rv.setSpacing(6)
         row = QHBoxLayout()
         row.setSpacing(36)
-
-        # No temporal-lobe protection term: the objective is whole-brain RMSE,
-        # with no region held back.
-        #
-        # λ_SH defaults to 0, which makes the harmonics-only solve exactly the
-        # plain least-squares problem min ||A w + b0||^2 over the mask. A ridge
-        # here has no conditioning job to do -- eight well-separated harmonics
-        # over 200k voxels -- it only biases the coefficients toward zero, and
-        # the coefficients are the deliverable.
+        # λ_SH defaults to 0, which makes the harmonics-only solve exactly the plain least-squares problem over
+        # the mask; a ridge would only bias the coefficients, and the coefficients are the deliverable.
         self.lam_sh = self._make_lam(0.0, 1.0, 0.0, 0.01, decimals=3)
         self.lam_pfc = self._make_lam(0.0, 2.0, 0.5, 0.1)
         self.lam_rest = self._make_lam(0.01, 2.0, 1.0, 0.1)
-
         for lbl, box_w, hint in [
             ("λ_SH", self.lam_sh, "SH 正则化 (0 = 纯最小二乘)"),
             ("λ_线圈", self.lam_pfc, "线圈电流正则化 (重，优先用 SH)"),
@@ -545,28 +642,48 @@ class SystemShimWidget(QWidget):
             cell.addWidget(h)
             row.addLayout(cell)
         row.addStretch()
-        outer.addLayout(row)
-
-        # On by default. A surface array is built for one region, and counting
-        # every voxel equally hands its degrees of freedom to the other 94% of
-        # the brain -- measured on S28, adding the 12ch array under whole-brain
-        # weighting made the PFC worse than harmonics alone (40.5 -> 43.8 Hz)
-        # while the brain improved. Equal weight per region costs the brain
-        # ~1.3 Hz and returns the PFC to 37.2.
-        self.chk_roi = QCheckBox("优先保证目标区（前额叶）")
+        rv.addLayout(row)
+        # On by default: a surface array is built for one region, and counting every voxel equally hands its
+        # degrees of freedom to the rest of the brain.
+        self.chk_roi = QCheckBox("优先保证目标区")
         self.chk_roi.setChecked(True)
         self.chk_roi.setToolTip(
-            "按区域等权，而不是按体素等权。前额叶只占全脑约 6% 的体素，"
-            "不加权时线圈的自由度会被其余脑区占去，前额叶反而比只用 SH 更差。\n"
+            "按区域等权，而不是按体素等权。目标区只占全脑很小一部分体素，"
+            "不加权时线圈的自由度会被其余脑区占去。\n"
             "目标区来自一键匀场配准好的 ROI；没有可用 ROI 时自动退回全脑。")
-        self.chk_roi.toggled.connect(
-            lambda on: self.lam_rest.setEnabled(on))
-        outer.addWidget(self.chk_roi)
+        self.chk_roi.toggled.connect(lambda on: self.lam_rest.setEnabled(on))
+        rv.addWidget(self.chk_roi)
+        outer.addWidget(self.rmse_panel)
 
-        self.roi_note = QLabel("")
-        self.roi_note.setObjectName("hint")
-        self.roi_note.setWordWrap(True)
-        outer.addWidget(self.roi_note)
+        def _toggle(_=None):
+            obj = self.cb_objective.currentData()
+            ofc = obj in ("vendor_ofc", "vendor_ofc_sh")
+            ofc_sh = obj == "vendor_ofc_sh"
+            sh_only = obj == "sh_ls"
+            self.ofc_panel.setVisible(ofc)
+            self.rmse_panel.setVisible(not ofc)
+            for w in self._reset_widgets:
+                w.setVisible(ofc_sh)
+            self.flow_note.setText(
+                "流程：线圈关时采场图（带 PALB0Map，匀场框 = BOLD 框）→ 扫第一个 BOLD（线圈关）→ 把 prescan 里的 SH 填进上面「当前值」"
+                "→ 计算 → 在 prescan 里输入「最终值」并下发电流 → 扫 BOLD。之后不改匀场框、不采新的 PALB0Map。"
+                if ofc_sh else
+                "流程：线圈关时采 PALB0Map 和场图 → 计算 → 只下发电流 → EPI 不勾 B0map online。"
+                "控制台 SH 不要输入，日志里的预测值只用于读回核对。")
+            for w in (self.lam_sh, self.lam_pfc):
+                w.setEnabled(not sh_only)
+            self.lam_rest.setEnabled(not sh_only and self.chk_roi.isEnabled() and self.chk_roi.isChecked())
+            # Currents-only mode A enters no SH, so the console table only distracts there; the joint OFC objective
+            # needs it (current values = the prescan's after the first EPI, and the allowed change).
+            if hasattr(self, "step2_box"):
+                self.step2_box.setVisible(obj != "vendor_ofc")
+            # The OFC objective designs currents only: it needs the array.
+            if ofc and self.cb_joint.isEnabled():
+                self.cb_joint.setChecked(True)
+            self._on_mode_changed(self.cb_joint.isChecked())
+        self._toggle_objective = _toggle
+        self.cb_objective.currentIndexChanged.connect(_toggle)
+        _toggle()
         return box
 
     def _make_lam(self, lo, hi, val, step, decimals=2):
@@ -575,7 +692,7 @@ class SystemShimWidget(QWidget):
         b.setValue(val)
         b.setSingleStep(step)
         b.setDecimals(decimals)
-        b.setFixedWidth(90)
+        b.setFixedWidth(110)
         return b
 
     # ── Results ───────────────────────────────────────────────────────
@@ -716,6 +833,27 @@ class SystemShimWidget(QWidget):
             self.log.append("[Shim 状态] 固定不动：" + "、".join(frozen))
 
         roi = self._objective_roi()
+        objective = self.cb_objective.currentData()
+        if objective in ("vendor_ofc", "vendor_ofc_sh") and roi is None:
+            self.btn_run.setEnabled(True)
+            self.progress.setVisible(False)
+            QMessageBox.warning(
+                self, "缺少目标 ROI",
+                "该目标需要目标区 ROI。\n"
+                "请勾选「优先保证目标区」，并在「一键匀场」页选择「眶额」或「前额叶」后重新计算。")
+            return
+        if objective == "sh_ls":
+            joint = False                # SH-only: the coils stay at 0 A
+        if objective in ("vendor_ofc", "vendor_ofc_sh"):
+            if not joint:
+                self.btn_run.setEnabled(True)
+                self.progress.setVisible(False)
+                QMessageBox.warning(self, "需要线圈", "厂商匀场模式只优化线圈电流，请勾选「联合线圈优化」。")
+                return
+            self.log.append(f"[目标] 眶额：频偏权重 {self.w_off.value():g} + 三方向梯度，EPI 层厚 {self.slice_mm.value():g} mm，"
+                            f"{self.cb_epi_kind.currentText()}；" +
+                            (f"SH + 电流联合，SH 重置保护 {self.reset_budget.value():g}%（SH 在 prescan 输入）"
+                             if objective == "vendor_ofc_sh" else "只输出线圈电流（SH 用扫描仪的 volume 匀场）"))
         self.worker = SystemShimWorker(
             self.b0, self.basis, self.brain_mask,
             self.affine, self.b0.shape[:3],
@@ -726,7 +864,16 @@ class SystemShimWidget(QWidget):
             sh_terms=sh_terms, sh_bounds=st.delta_bounds(sh_terms),
             scanner_baseline=[st.baseline.get(n, 0.0) for n in sh_terms],
             scanner_limits=[st.abs_limits.get(n, 0.0) for n in sh_terms],
-            roi_mask=roi, lambda_rest=self.lam_rest.value())
+            roi_mask=roi, lambda_rest=self.lam_rest.value(),
+            objective=objective, rest_budget=self.rest_budget.value() / 100.0,
+            subject_dir=self.app_state.get("subject_dir"),
+            magnitude_path=self.app_state.get("magnitude_path"),
+            dicom_dir=self.app_state.get("dicom_dir"), phase_path=self.app_state.get("phase_path"),
+            vendor_epi_kind=self.cb_epi_kind.currentData(), vendor_epi_dz=self.epi_dz.value(),
+            vendor_fm_orders=self.cb_fm_mode.currentData(),
+            w_off=self.w_off.value(), slice_mm=self.slice_mm.value(),
+            reset_budget=self.reset_budget.value() / 100.0,
+            pfc_itot=self._coil_itot() if joint else None)
         self.worker.progress.connect(self._on_progress)
         self.worker.finished.connect(self._on_done)
         self.worker.error.connect(self._on_error)
@@ -785,7 +932,7 @@ class SystemShimWidget(QWidget):
         QMessageBox.critical(self, "Optimization failed", msg)
 
     @Slot(dict)
-    def _stage_stats(self, residual):
+    def _stage_stats(self, residual, before=None):
         """Same statistics, same key names, as the one-click stage.
 
         `evaluate_masks` is the one implementation; calling it keeps the two
@@ -795,7 +942,7 @@ class SystemShimWidget(QWidget):
 
         from core.shim_optimize import evaluate_masks
 
-        b0 = self.app_state.get("b0_vol3d")
+        b0 = before if before is not None else self.app_state.get("b0_vol3d")
         if b0 is None or residual is None:
             return {}
         roi = self.app_state.get("roi_mask")
@@ -826,12 +973,28 @@ class SystemShimWidget(QWidget):
         # one-click residual here is what made the results page forget it and
         # fall back to "please run the one-click page first" -- after the user
         # had just run both.
-        self.app_state["b0_hybrid_vol"] = result.get("residual")
+        residual, reference = result.get("residual"), result.get("reference")
+        # The OFC objectives work on the field the EPI sees, and the EPI re-centres its frequency on the brain
+        # mean before every series. A solution may move that mean by tens of Hz (47 Hz on a test session), which
+        # the scanner then removes; scored about 0 Hz, the results page showed the OFC RMSE rising (101 -> 106 Hz)
+        # while the field the EPI acquires improved (88 -> 62 Hz). Show and score both fields about their own
+        # brain mean, as the solver does.
+        if (result.get("stats") or {}).get("_objective") in ("vendor_ofc", "vendor_ofc_sh") \
+                and residual is not None and reference is not None:
+            import numpy as _np
+            brain = _np.asarray(self.brain_mask, dtype=bool)
+            residual = _np.where(brain, _np.asarray(residual, float) - _np.asarray(residual)[brain].mean(), 0.0)
+            reference = _np.where(brain, _np.asarray(reference, float) - _np.asarray(reference)[brain].mean(), 0.0)
+        self.app_state["b0_hybrid_vol"] = residual
+        # Mode A compares against the EPI field with the array off (the scanner's own shim), not the field map
+        # as acquired; the results page shows this stage against that reference and with these currents.
+        self.app_state["b0_hybrid_before"] = reference
+        self.app_state["hybrid_currents"] = result["i_pfc"]
+        self.app_state["hybrid_channel_names"] = result["pfc_names"]
         # The results page reads one fixed schema -- roi_rmse_before and its
         # siblings. Inventing a second one here is what raised KeyError the
         # moment the stage selector picked this stage.
-        self.app_state["hybrid_stats"] = self._stage_stats(
-            result.get("residual"))
+        self.app_state["hybrid_stats"] = self._stage_stats(residual, reference)
 
         joint = len(result.get("pfc_names") or []) > 0
         self.curr_box.setVisible(joint)

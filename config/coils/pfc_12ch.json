@@ -4,6 +4,8 @@
   "channel_count": 12,
   "fieldmap_dir": "coils/pfc_12ch",
   "current_limit_a": 3.0,
+  "total_current_limit_a": 30.0,
+  "total_current_note": "放大器供电上限：12 通道电流绝对值之和不超过 30 A（用户 2026-12-01 确认）。",
   "default": true,
   "field_unit": "Hz/A",
   "field_unit_status": "user_confirmed",

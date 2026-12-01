@@ -33,7 +33,8 @@ MIN_SLICE_VOXELS = 10
 
 
 def _optimize_single_slice(b0_slice, mask_slice, coil_slice,
-                           lambda_penalty, current_limit, outside_slice=None):
+                           lambda_penalty, current_limit, outside_slice=None,
+                           total_limit=None):
     """One slice through the existing solver.
 
     `optimize_currents` works on volumes, so the slice is presented as a
@@ -47,7 +48,8 @@ def _optimize_single_slice(b0_slice, mask_slice, coil_slice,
     return optimize_currents(b0_v, mask_v, coil_v,
                              lambda_penalty=lambda_penalty,
                              current_limit=current_limit,
-                             log_cb=None, outside_mask=out_v)
+                             log_cb=None, outside_mask=out_v,
+                             total_limit=total_limit)
 
 
 def optimize_per_slice(b0: np.ndarray, brain_mask: np.ndarray,
@@ -55,7 +57,8 @@ def optimize_per_slice(b0: np.ndarray, brain_mask: np.ndarray,
                        lambda_penalty: float = 0.5,
                        current_limit: float = 3.0,
                        axis: int = 2,
-                       log_cb=None) -> dict:
+                       log_cb=None,
+                       total_limit: float = None) -> dict:
     """Solve each slice independently along `axis` (Z by default).
 
     Returns
@@ -98,7 +101,7 @@ def optimize_per_slice(b0: np.ndarray, brain_mask: np.ndarray,
         # both rest terms are skipped -- exactly as for whole-brain shimming.
         sol = _optimize_single_slice(b0[:, :, z], m, coil_maps[:, :, z, :],
                                      lambda_penalty, current_limit,
-                                     outside_slice=m)
+                                     outside_slice=m, total_limit=total_limit)
         currents[z] = sol["currents"]
         at_limit[z] = sol["channels_at_limit"]
         solved[z] = True

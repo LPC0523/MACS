@@ -104,45 +104,29 @@ def selftest() -> int:
         failures.append("cvxpy")
         usable = []
 
+    # EPI-geometry objective on the system-shim page: a real cone program on a
+    # small synthetic head, against the modules the package actually carries.
     try:
         import numpy as _np
-        from core.linear_encoding_model import UnitStatus, build_model
-        from core.linear_encoding_pareto import max_gradient_socp
-        from core.linear_encoding_waveform import (WaveformSpec,
-                                                   cumulative_integral,
-                                                   generate)
-        from core.spatial_grid import world_coordinates
-        from workers.linear_encoding_worker import LinearEncodingWorker  # noqa
-
-        _sh = (9, 9, 9)
-        _a = _np.diag([4.0, 4.0, 4.0, 1.0]); _a[:3, 3] = [-16.0, -16.0, -16.0]
-        _p = world_coordinates(_a, _sh)
-        _maps = _np.stack([(400 * _p[:, 0]).reshape(_sh),
-                           (300 * _p[:, 1]).reshape(_sh),
-                           (250 * _p[:, 2]).reshape(_sh)], -1)
-        _m = build_model(_maps, _np.ones(_sh, bool), _a,
-                         unit_status=UnitStatus.USER_CONFIRMED)
-        _r = max_gradient_socp(_m, [1, 0, 0], 0.30, 3.0, theta_max_deg=5.0)
-        _g = _r.get("gradient_parallel_actual_hz_per_m", 0.0)
-        if _r.get("feasible") and abs(_g - 1200.0) < 1.0:
-            print(f"[OK]   linear encoding SOCP: {_g:.1f} Hz/m "
-                  f"(expected 1200.0, solver {_r.get('solver')})")
+        from core.geometry_shim import solve_geometry_shim
+        _n = (16, 18, 14); _a = _np.diag([-3.0, 3.0, 3.0, 1.0]); _a[:3, 3] = [24.0, -27.0, -21.0]
+        _ii = _np.stack(_np.meshgrid(*[_np.arange(k) for k in _n], indexing="ij"), -1).astype(float)
+        _xyz = _ii @ _a[:3, :3].T + _a[:3, 3]; _x, _y, _z = _xyz[..., 0], _xyz[..., 1], _xyz[..., 2]
+        _br = (_x / 20) ** 2 + (_y / 23) ** 2 + (_z / 17) ** 2 < 1
+        _pf = _br & (_y > 10); _tm = _br & (_np.abs(_x) > 10) & (_y < 6)
+        _b0 = 80 * _np.exp(-((_y - 20) ** 2 + (_z + 6) ** 2) / 60) + 0.3 * _y
+        _sh = [_x, _y, _z, _x * _y / 20, _y * _z / 20, _x * _z / 20, (_x ** 2 - _y ** 2) / 20, (2 * _z ** 2 - _x ** 2 - _y ** 2) / 20]
+        _cm = _np.stack([200.0 / (1 + ((_x - cx) ** 2 + (_y - 28) ** 2 + _z ** 2) / 80) for cx in (-10, 0, 10)], -1)
+        _r = solve_geometry_shim(_b0, _br, _pf, _tm, _sh, _cm, _a, [(-1e4, 1e4)] * 8, w_pfc=2.0)
+        if _r["stats"]["status"] == "optimal":
+            print("[OK]   EPI-geometry shim SOCP solves")
         else:
-            print(f"[FAIL] linear encoding SOCP gave {_g:.1f} Hz/m, "
-                  f"status {_r.get('status')}")
-            failures.append("linear encoding SOCP")
-
-        _t, _w = generate(WaveformSpec("sine", amplitude=1.0, frequency=100.0,
-                                       n_cycles=2, sample_rate_hz=20000.0))
-        _q = cumulative_integral(_t, _w)
-        if abs(float(_q[-1])) < 1e-6:
-            print("[OK]   waveform and phase/k integration")
-        else:
-            print(f"[FAIL] two whole sine cycles integrate to {_q[-1]:.3e}")
-            failures.append("waveform integration")
+            print(f"[FAIL] EPI-geometry shim status {_r['stats']['status']}")
+            failures.append("geometry shim")
     except Exception as e:
-        print(f"[FAIL] linear encoding backend: {type(e).__name__}: {e}")
-        failures.append("linear encoding backend")
+        print(f"[FAIL] EPI-geometry shim: {type(e).__name__}: {e}")
+        failures.append("geometry shim")
+
 
     print("SELFTEST FAILED: " + ", ".join(failures) if failures else "SELFTEST PASSED")
     return 1 if failures else 0

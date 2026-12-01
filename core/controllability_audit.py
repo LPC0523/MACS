@@ -135,12 +135,14 @@ def _rms(R, u, resid, x):
     return float(np.sqrt(max(float(v @ v) + resid, 0.0)))
 
 
-def _solve_ls(R, u, lo, hi, extra=None, soc=None, name="ls"):
+def _solve_ls(R, u, lo, hi, extra=None, soc=None, name="ls", l1=None):
     """min ||R x + u||^2 over a box, plus optional linear and norm constraints.
 
     `extra`: list of (M, lo_m, hi_m) meaning lo_m <= M x <= hi_m.
     `soc`:   list of (R_c, u_c, resid_c, cap) meaning the region with that
              factor must stay at or below `cap` Hz RMS.
+    `l1`:    list of (indices, cap) meaning sum |x[indices]| <= cap -- the
+             array's total-current limit (core.current_limits).
     Returns (x, info). `info["violation"]` is in Hz and is measured on the
     returned vector, never inferred from the solver's status.
     """
@@ -165,6 +167,10 @@ def _solve_ls(R, u, lo, hi, extra=None, soc=None, name="ls"):
                 "%s: cap %.3f Hz is below the unremovable floor %.3f Hz -- "
                 "infeasible by construction" % (name, cap, np.sqrt(resid_c)))
         cons.append(cp.norm(R_c @ x + u_c) <= np.sqrt(rhs))
+    for idx, cap in (l1 or []):
+        idx = np.asarray(idx, dtype=int)
+        if idx.size and cap and cap > 0:
+            cons.append(cp.norm1(x[idx]) <= float(cap))
 
     prob = cp.Problem(cp.Minimize(cp.sum_squares(R @ x + u)), cons)
     status, used = None, None

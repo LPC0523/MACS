@@ -1,4 +1,4 @@
-"""Apple-style design tokens and global stylesheet.
+"""Design tokens and global stylesheet (warm paper / ink / deep-teal theme).
 
 Single source of truth for colour. Widgets should read tokens from `palette()`
 instead of hard-coding hex values, so light/dark stay consistent everywhere
@@ -10,65 +10,66 @@ FONT_UI = '"SF Pro Text", "SF Pro Display", "Segoe UI Variable Text", "Segoe UI"
 FONT_MONO = '"SF Mono", "JetBrains Mono", "Cascadia Mono", Consolas, monospace'
 
 _LIGHT = {
-    "bg":          "#f5f5f7",
-    "surface":     "#ffffff",
-    "surface_alt": "#fbfbfd",
-    "sidebar":     "#f0f0f2",
-    "separator":   "#d2d2d7",
-    "border":      "#d2d2d7",
-    "border_soft": "#e8e8ed",
-    "text":        "#1d1d1f",
-    "text_2":      "#6e6e73",
-    "text_3":      "#8e8e93",
-    "accent":      "#0071e3",
-    "accent_hi":   "#0077ed",
-    "accent_soft": "rgba(0, 113, 227, 0.10)",
+    # Warm paper ground, ink text, one deep-teal accent; status colours are the only other hues.
+    "bg":          "#f2f0eb",
+    "surface":     "#fffefb",
+    "surface_alt": "#f8f6f1",
+    "sidebar":     "#fbfaf7",
+    "separator":   "#dcd8cf",
+    "border":      "#d2cdc2",
+    "border_soft": "#e6e2d9",
+    "text":        "#1e2124",
+    "text_2":      "#5d6166",
+    "text_3":      "#8a8d91",
+    "accent":      "#0e6b6b",
+    "accent_hi":   "#0b5a5a",
+    "accent_soft": "rgba(14, 107, 107, 0.10)",
     "on_accent":   "#ffffff",
-    "success":     "#248a3d",
-    "warning":     "#b25000",
-    "danger":      "#d70015",
-    "control":     "#ffffff",
-    "control_alt": "#ececef",
-    "hover":       "#ebebef",
-    "track":       "#e3e3e8",
+    "success":     "#2f7d32",
+    "warning":     "#b26a00",
+    "danger":      "#c62828",
+    "control":     "#fffefb",
+    "control_alt": "#ebe8e1",
+    "hover":       "#efece5",
+    "track":       "#e0dcd2",
     # matplotlib
-    "fig_bg":      "#ffffff",
-    "axes_bg":     "#fbfbfd",
-    "grid":        "#e8e8ed",
-    "series_pos":  "#0071e3",
-    "series_neg":  "#ff9500",
-    "series_alt":  "#5856d6",
+    "fig_bg":      "#fffefb",
+    "axes_bg":     "#fbfaf6",
+    "grid":        "#ebe7de",
+    "series_pos":  "#0e6b6b",
+    "series_neg":  "#d9822b",
+    "series_alt":  "#5b5f97",
 }
 
 _DARK = {
-    "bg":          "#1c1c1e",
-    "surface":     "#2c2c2e",
-    "surface_alt": "#242426",
-    "sidebar":     "#242426",
-    "separator":   "#38383a",
-    "border":      "#3a3a3c",
-    "border_soft": "#2f2f31",
-    "text":        "#f5f5f7",
-    "text_2":      "#a1a1a6",
-    "text_3":      "#8e8e93",
-    "accent":      "#0a84ff",
-    "accent_hi":   "#3b9bff",
-    "accent_soft": "rgba(10, 132, 255, 0.18)",
-    "on_accent":   "#ffffff",
-    "success":     "#30d158",
-    "warning":     "#ff9f0a",
-    "danger":      "#ff453a",
-    "control":     "#3a3a3c",
-    "control_alt": "#2c2c2e",
-    "hover":       "#3a3a3c",
-    "track":       "#48484a",
+    "bg":          "#14171a",
+    "surface":     "#1c2024",
+    "surface_alt": "#181b1f",
+    "sidebar":     "#111417",
+    "separator":   "#2b3035",
+    "border":      "#363c42",
+    "border_soft": "#262b30",
+    "text":        "#e8e6e1",
+    "text_2":      "#a3a7ab",
+    "text_3":      "#7c8085",
+    "accent":      "#3fb5ad",
+    "accent_hi":   "#56c7bf",
+    "accent_soft": "rgba(63, 181, 173, 0.16)",
+    "on_accent":   "#0f1214",
+    "success":     "#5cbf60",
+    "warning":     "#e0a030",
+    "danger":      "#ef5350",
+    "control":     "#22272c",
+    "control_alt": "#1c2024",
+    "hover":       "#2a3036",
+    "track":       "#3a4047",
     # matplotlib
-    "fig_bg":      "#1c1c1e",
-    "axes_bg":     "#2c2c2e",
-    "grid":        "#3a3a3c",
-    "series_pos":  "#0a84ff",
-    "series_neg":  "#ff9f0a",
-    "series_alt":  "#5e5ce6",
+    "fig_bg":      "#1c2024",
+    "axes_bg":     "#181b1f",
+    "grid":        "#2b3035",
+    "series_pos":  "#3fb5ad",
+    "series_neg":  "#e8964a",
+    "series_alt":  "#9a9ee0",
 }
 
 
@@ -92,7 +93,7 @@ def stylesheet(dark: bool) -> str:
 
     QLabel {{ color: {p['text']}; background: transparent; }}
     QLabel#pageTitle {{
-        font-size: 26px; font-weight: 600; color: {p['text']};
+        font-size: 22px; font-weight: 600; color: {p['text']};
         letter-spacing: -0.4px; padding: 2px 0 0 0;
     }}
     QLabel#pageSubtitle {{ font-size: 14px; color: {p['text_2']}; padding-bottom: 4px; }}
@@ -101,44 +102,66 @@ def stylesheet(dark: bool) -> str:
         padding-top: 8px; letter-spacing: -0.2px;
     }}
     QLabel#hint {{ font-size: 12px; color: {p['text_3']}; }}
+    QLabel#sectionLabel {{
+        font-size: 11px; font-weight: 700; letter-spacing: 1.5px;
+        color: {p['text_3']}; padding-top: 4px;
+    }}
+    QLabel#placeholder {{
+        color: {p['text_3']}; font-size: 14px; padding: 40px;
+        border: 1px dashed {p['border']}; border-radius: 8px; background: {p['surface_alt']};
+    }}
     QLabel#statusOk {{ font-size: 13px; color: {p['success']}; }}
     QLabel#statusWarn {{ font-size: 13px; color: {p['warning']}; }}
     QLabel#statusErr {{ font-size: 13px; color: {p['danger']}; }}
 
-    /* ── Sidebar ─────────────────────────────────────────── */
-    QWidget#navPanel {{
-        background: {p['sidebar']};
-        border-right: 1px solid {p['separator']};
+    /* ── Shell: top bar, workflow strip, status strip ───── */
+    QWidget#shell, QWidget#workbench {{ background: {p['bg']}; }}
+    QWidget#topBar {{ background: {p['surface']}; border-bottom: 1px solid {p['separator']}; }}
+    QLabel#brand {{
+        font-family: {FONT_MONO}; font-size: 19px; font-weight: 700;
+        letter-spacing: 3px; color: {p['text']};
     }}
-    QLabel#navTitle {{
-        font-size: 15px; font-weight: 600; color: {p['text']};
-        letter-spacing: -0.2px; padding: 2px 0;
+    QLabel#brandSub {{ font-size: 11px; color: {p['text_2']}; letter-spacing: 0.5px; }}
+    QFrame#vRule {{ background: {p['separator']}; border: none; }}
+    QPushButton#toolBtn {{
+        background: transparent; border: none; border-bottom: 2px solid transparent;
+        border-radius: 0; color: {p['text_2']}; padding: 8px 6px; margin: 0 4px;
+        font-size: 13px; font-weight: 500;
     }}
-    QLabel#navFooter {{
-        font-size: 11px; color: {p['text_3']}; padding: 10px 0 2px 0;
-        border-top: 1px solid {p['separator']};
+    QPushButton#toolBtn:hover {{ color: {p['text']}; }}
+    QPushButton#toolBtn:checked {{ color: {p['accent']}; border-bottom: 2px solid {p['accent']}; }}
+    QPushButton#chipBtn {{
+        background: transparent; border: 1px solid {p['border']}; border-radius: 13px;
+        padding: 3px 12px; font-size: 12px; color: {p['text_2']};
     }}
-    QLabel#navStatus {{
-        font-size: 12px; color: {p['text_2']}; padding: 10px 2px;
-        border-top: 1px solid {p['separator']};
+    QPushButton#chipBtn:hover {{ background: {p['hover']}; color: {p['text']}; }}
+
+    QWidget#stepStrip {{ background: {p['bg']}; }}
+    QPushButton#stepBtn {{
+        background: {p['surface']}; border: 1px solid {p['border_soft']};
+        border-radius: 8px; padding: 0; text-align: left;
     }}
-    QListWidget#navList {{
-        background: transparent; border: none; outline: none;
-        font-size: 14px; color: {p['text']};
+    QPushButton#stepBtn:hover {{ border: 1px solid {p['border']}; }}
+    QPushButton#stepBtn:checked {{ border: 2px solid {p['accent']}; background: {p['accent_soft']}; }}
+    QLabel#stepDisc {{
+        background: {p['control_alt']}; color: {p['text_2']};
+        border-radius: 14px; font-family: {FONT_MONO}; font-size: 13px; font-weight: 700;
     }}
-    QListWidget#navList::item {{
-        padding: 8px 12px; border-radius: 7px; margin: 1px 0; color: {p['text']};
-    }}
-    QListWidget#navList::item:selected {{
-        background: {p['accent_soft']}; color: {p['accent']}; font-weight: 600;
-    }}
-    QListWidget#navList::item:hover:!selected {{ background: {p['hover']}; }}
+    QLabel#stepDisc[state="done"] {{ background: {p['accent']}; color: {p['on_accent']}; }}
+    QLabel#stepName {{ font-size: 14px; font-weight: 600; color: {p['text']}; }}
+    QLabel#stepHint {{ font-size: 11px; color: {p['text_3']}; }}
+    QFrame#stepLink {{ background: {p['border']}; border: none; }}
+
+    QWidget#statusStrip {{ background: {p['surface']}; border-top: 1px solid {p['separator']}; }}
+    QLabel#statusItem {{ font-size: 12px; color: {p['text_3']}; }}
+    QLabel#statusItem[ok="true"] {{ color: {p['success']}; }}
+    QLabel#statusMsg {{ font-family: {FONT_MONO}; font-size: 11px; color: {p['text_3']}; }}
 
     /* ── Cards / group boxes ─────────────────────────────── */
     QGroupBox {{
         background: {p['surface']};
         border: 1px solid {p['border_soft']};
-        border-radius: 12px;
+        border-radius: 8px;
         margin-top: 24px; padding: 16px;
         font-size: 14px; font-weight: 600; color: {p['text']};
     }}
@@ -146,12 +169,12 @@ def stylesheet(dark: bool) -> str:
         /* Section header sitting above the card, iOS grouped-list style */
         subcontrol-origin: margin; subcontrol-position: top left;
         left: 2px; padding: 0 2px 7px 2px;
-        color: {p['text_2']}; font-size: 13px; font-weight: 600;
+        color: {p['text_2']}; font-size: 12px; font-weight: 600; letter-spacing: 1px;
     }}
     QFrame#card {{
         background: {p['surface']};
         border: 1px solid {p['border_soft']};
-        border-radius: 12px;
+        border-radius: 8px;
     }}
     QFrame#separator {{ background: {p['separator']}; border: none; max-height: 1px; }}
 
@@ -213,7 +236,7 @@ def stylesheet(dark: bool) -> str:
     /* ── Buttons ─────────────────────────────────────────── */
     QPushButton {{
         background: {p['control']}; color: {p['text']};
-        border: 1px solid {p['border']}; border-radius: 8px;
+        border: 1px solid {p['border']}; border-radius: 6px;
         padding: 7px 16px; font-size: 13px; font-weight: 500;
     }}
     QPushButton:hover {{ background: {p['hover']}; }}
@@ -222,8 +245,8 @@ def stylesheet(dark: bool) -> str:
                             border-color: {p['border_soft']}; }}
     QPushButton#primaryBtn {{
         background: {p['accent']}; color: {p['on_accent']};
-        border: none; border-radius: 9px;
-        padding: 9px 20px; font-size: 14px; font-weight: 600;
+        border: none; border-radius: 6px;
+        padding: 9px 20px; font-size: 14px; font-weight: 600; letter-spacing: 0.5px;
     }}
     QPushButton#primaryBtn:hover {{ background: {p['accent_hi']}; }}
     QPushButton#primaryBtn:disabled {{ background: {p['control_alt']}; color: {p['text_3']}; }}
@@ -240,7 +263,7 @@ def stylesheet(dark: bool) -> str:
     /* ── Inputs ──────────────────────────────────────────── */
     QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
         background: {p['control']}; color: {p['text']};
-        border: 1px solid {p['border']}; border-radius: 8px;
+        border: 1px solid {p['border']}; border-radius: 6px;
         padding: 7px 10px; font-size: 13px;
         selection-background-color: {p['accent']}; selection-color: #ffffff;
     }}

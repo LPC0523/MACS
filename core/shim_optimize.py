@@ -36,6 +36,8 @@ from __future__ import annotations
 import numpy as np
 from scipy.optimize import minimize
 
+from core.current_limits import l1_capped_minimize, total_current, within
+
 __all__ = ["optimize_currents", "evaluate_masks", "sweep_ridge",
            "DEFAULT_RIDGE", "RIDGE_LADDER", "RIDGE_TOL_HZ"]
 
@@ -58,7 +60,8 @@ def optimize_currents(b0: np.ndarray, mask: np.ndarray, coil_maps: np.ndarray,
                       bounds=None, initial=None, unit: str = "A",
                       outside_mask=None,
                       lambda_leakage: float = 0.0,
-                      lambda_ridge: float = None) -> dict:
+                      lambda_ridge: float = None,
+                      total_limit: float = None) -> dict:
     """Least-squares shim currents.
 
     b0            : (nx, ny, nz) target field in Hz
@@ -69,6 +72,7 @@ def optimize_currents(b0: np.ndarray, mask: np.ndarray, coil_maps: np.ndarray,
     lambda_penalty: weight on the rest's *final* field (protect the rest)
     lambda_leakage: weight on the coils' field in the rest alone (no b_rest)
     lambda_ridge  : normalised current ridge; None uses `DEFAULT_RIDGE`
+    total_limit   : sum |I| cap in A for the whole array (None = none); see core.current_limits
 
     `bounds` and `initial` exist so the same objective can solve for spherical
     harmonic deltas, whose limits are per-term and asymmetric rather than one
@@ -156,6 +160,33 @@ def optimize_currents(b0: np.ndarray, mask: np.ndarray, coil_maps: np.ndarray,
     if not res.success:
         log(f"note: solver reported '{res.message}' after {res.nit} iterations")
 
+    total_capped = False
+    if total_limit and not within(currents, total_limit):
+        # The free solution asks more of the supply than it has: re-solve the same objective with the cap.
+        before = total_current(currents)
+
+        def loss_grad(w):
+            r = A @ w + b
+            g = 2.0 * A.T @ r / max(len(b), 1)
+            v = np.mean(r ** 2)
+            if lam_p:
+                rr = A_rest @ w + b_rest
+                v += lam_p * np.mean(rr ** 2)
+                g = g + lam_p * 2.0 * A_rest.T @ rr / n_rest
+            if lam_l:
+                rl = A_rest @ w
+                v += lam_l * np.mean(rl ** 2)
+                g = g + lam_l * 2.0 * A_rest.T @ rl / n_rest
+            if ridge_k:
+                v += ridge_k * np.mean(w ** 2)
+                g = g + ridge_k * 2.0 * w / n_ch
+            return v, g
+
+        currents, _ = l1_capped_minimize(loss_grad, currents, bounds, np.arange(n_ch), float(total_limit))
+        total_capped = True
+        log(f"总电流上限：无约束解 Σ|I| = {before:.2f} A > {float(total_limit):g} A，"
+            f"按上限重解 → Σ|I| = {total_current(currents):.2f} A")
+
     residual = b0 + np.tensordot(coil_maps, currents, axes=([3], [0]))
     stats = evaluate_masks(b0, residual, mask)
 
@@ -178,6 +209,9 @@ def optimize_currents(b0: np.ndarray, mask: np.ndarray, coil_maps: np.ndarray,
         "channels_at_limit": at_bound,
         "rest_voxels": int(n_rest),
         "lambda_ridge": float(lambda_ridge),
+        "total_current": total_current(currents),
+        "total_limit": float(total_limit) if total_limit else None,
+        "total_capped": total_capped,
     }
 
 
